@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#10151c">
+<title>Bille de verre</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+  :root {
+    --bg: #10151c;
+    --panel: #171e27;
+    --line: #26303c;
+    --text: #e6edf3;
+    --muted: #7d8a99;
+    --glass: #8fdcff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none; -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  body {
+    display: flex; flex-direction: column; align-items: center;
+    height: 100dvh;
+    padding: max(8px, env(safe-area-inset-top)) 10px max(8px, env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+  body.playing { cursor: none; }
+
+  /* ---- Haut : score + collection ---- */
+  #hud {
+    width: 100%; max-width: 640px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex: 0 0 auto;
+  }
+  #scoreBox { display: flex; flex-direction: column; line-height: 1; }
+  #score {
+    font-size: clamp(30px, 8vw, 44px); font-weight: 700;
+    font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
+  }
+  #score small { font-size: 0.45em; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  #sub { margin-top: 5px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #collection { display: flex; gap: 5px; align-items: center; }
+  .stoneIcon {
+    position: relative; overflow: hidden;
+    width: 30px; height: 30px; border-radius: 8px;
+    background: var(--panel); border: 1px solid var(--line);
+    display: grid; place-items: center;
+    transition: transform .25s cubic-bezier(.3,1.8,.5,1), border-color .25s, box-shadow .25s;
+  }
+  .stoneIcon canvas { width: 24px; height: 24px; opacity: .16; filter: grayscale(1); transition: opacity .25s, filter .25s; }
+  .stoneIcon.on { border-color: #4b6a80; box-shadow: 0 0 10px rgba(143,220,255,.28); }
+  .stoneIcon.on canvas { opacity: 1; filter: none; }
+  .stoneIcon.pop { transform: scale(1.3); }
+  .stoneIcon.some canvas { opacity: .45; filter: grayscale(.6); }
+  .stoneIcon.on canvas { opacity: 1; filter: none; }
+  .stoneIcon i { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--glass); transition: width .2s; }
+  .stoneIcon.on i { opacity: 0; }
+  @keyframes quake {
+    0%, 100% { transform: translate(0, 0); }
+    10% { transform: translate(-9px, 6px); } 20% { transform: translate(8px, -7px); }
+    30% { transform: translate(-7px, -5px); } 40% { transform: translate(7px, 6px); }
+    50% { transform: translate(-5px, 4px); } 60% { transform: translate(5px, -4px); }
+    70% { transform: translate(-3px, -3px); } 80% { transform: translate(3px, 2px); }
+    90% { transform: translate(-1px, 1px); }
+  }
+  body.quake { animation: quake .5s linear; }
+
+  /* ---- Zone de jeu ---- */
+  #stage {
+    flex: 1 1 auto; min-height: 0; width: 100%;
+    display: grid; place-items: center;
+  }
+  #arena { position: relative; }
+  #game {
+    display: block; border-radius: 14px;
+    background: #18202a;
+    box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgba(0,0,0,.45);
+  }
+  #overlay {
+    position: absolute; inset: 0; border-radius: 14px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; text-align: center; padding: 20px;
+    background: rgba(13,17,23,.62);
+    backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+    cursor: pointer;
+    transition: opacity .25s;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  #ovTitle { font-size: clamp(26px, 7vw, 40px); font-weight: 700; letter-spacing: -0.02em; }
+  #ovScore { font-size: clamp(40px, 12vw, 64px); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--glass); line-height: 1; }
+  #ovScore:empty, #ovNote:empty { display: none; }
+  #ovNote { font-size: 14px; color: #ffd27a; font-weight: 600; }
+  #ovHint { font-size: 14px; color: var(--muted); max-width: 30ch; line-height: 1.45; }
+  #ovBtn {
+    margin-top: 8px; padding: 12px 26px; border-radius: 999px;
+    background: var(--glass); color: #06202d; font-weight: 700; font-size: 16px;
+  }
+
+  /* ---- Bas : classements ---- */
+  #boards {
+    width: 100%; max-width: 640px; flex: 0 0 auto;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  }
+  .board { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+  .board h2 { margin: 0 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .board ol { margin: 0; padding: 0; list-style: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .board li { display: flex; gap: 8px; padding: 1.5px 0; }
+  .board li .rk { width: 14px; color: var(--muted); }
+  .board li .sc { font-weight: 600; flex: 1; }
+  .board li .dt { color: var(--muted); font-size: 11px; align-self: center; }
+  .board li.me .sc, .board li.me .rk { color: var(--glass); }
+  .board li.empty { color: #47525f; }
+  @media (max-height: 620px) { .board li:nth-child(n+4) { display: none; } }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div id="scoreBox">
+    <div id="score">0.0<small>s</small></div>
+    <div id="sub">Record —</div>
+  </div>
+  <div id="collection" title="Collection de pierres"></div>
+</div>
+
+<div id="stage">
+  <div id="arena">
+    <canvas id="game"></canvas>
+    <div id="overlay">
+      <div id="ovTitle">Bille de verre</div>
+      <div id="ovScore"></div>
+      <div id="ovNote"></div>
+      <div id="ovHint">Évite les pierres le plus longtemps possible. Complète la collection pour déclencher l'onde de choc.</div>
+      <div id="ovBtn">Jouer</div>
+    </div>
+  </div>
+</div>
+
+<div id="boards">
+  <div class="board"><h2>Aujourd'hui</h2><ol id="dayList"></ol></div>
+  <div class="board"><h2>Ce mois</h2><ol id="monthList"></ol></div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+// ---------------------------------------------------------------- réglages
+const W = 1000;                 // la zone fait 1000 x 1000 unités, quelle que soit la taille d'écran
+const BALL_R = 20;              // rayon visible de la bille
+const HIT_R = 16;               // rayon de collision (un peu indulgent)
+const BASE_SPEED = 170;         // vitesse des pierres au départ (unités/s)
+const SHIELD_R = 32;             // rayon visible du bouclier
+const SHIELD_HIT = 29;          // la bille protégée a une hitbox un peu plus grande
+const NEED = 10;                // pierres d'un même type à laisser passer pour le valider
+const RESPITE = 3;              // secondes de répit après l'onde
+const BOARD_SIZE = 5;
+const STORE_KEY = 'bille-de-verre:scores';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+function blob(r, n, jitter) {            // caillou irrégulier
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + rand(-0.15, 0.15);
+    const rr = r * rand(1 - jitter, 1);
+    pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+  }
+  return pts;
+}
+function ellipse(rx, ry) {
+  const pts = [];
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    pts.push([Math.cos(a) * rx, Math.sin(a) * ry]);
+  }
+  return pts;
+}
+function box(hw, hh) { return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]; }
+
+// unlock = secondes depuis le début du cycle avant que la pierre puisse apparaître
+const TYPES = [
+  { name: 'Gravier', unlock: 0,  weight: 5,   speed: 1.3,  fill: '#9aa5b1', stroke: '#5c6672', spin: 3,
+    make: () => blob(rand(9, 14), 6, 0.3) },
+  { name: 'Galet',   unlock: 0,  weight: 4,   speed: 1.0,  fill: '#d3c9b6', stroke: '#8d8472', spin: 1.5,
+    make: () => { const r = rand(18, 26); return ellipse(r, r * 0.66); } },
+  { name: 'Pavé',    unlock: 4,  weight: 3,   speed: 0.85, fill: '#727b87', stroke: '#434b55', spin: 1.2,
+    make: () => { const h = rand(15, 20); return box(h, h); } },
+  { name: 'Brique',  unlock: 8,  weight: 3,   speed: 0.9,  fill: '#b9553c', stroke: '#6e2d1e', spin: 1.6,
+    make: () => { const h = rand(11, 13); return box(h * 2.1, h); } },
+  { name: 'Rocher',  unlock: 12, weight: 1.6, speed: 0.6,  fill: '#857b70', stroke: '#4d463f', spin: 0.5,
+    make: () => blob(rand(38, 50), 9, 0.25) },
+  { name: 'Silex',   unlock: 16, weight: 1.6, speed: 1.75, fill: '#2f3944', stroke: '#9db4c9', spin: 0,
+    make: () => { const s = rand(0.9, 1.2); return [[24 * s, 0], [-14 * s, 9 * s], [-18 * s, 0], [-14 * s, -9 * s]]; } },
+];
+
+// ---------------------------------------------------------------- éléments
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const arenaEl = document.getElementById('arena');
+const stageEl = document.getElementById('stage');
+const overlay = document.getElementById('overlay');
+const scoreEl = document.getElementById('score');
+const subEl = document.getElementById('sub');
+const collEl = document.getElementById('collection');
+const ovTitle = document.getElementById('ovTitle');
+const ovScore = document.getElementById('ovScore');
+const ovNote = document.getElementById('ovNote');
+const ovHint = document.getElementById('ovHint');
+const ovBtn = document.getElementById('ovBtn');
+
+let scale = 1;
+function resize() {
+  const side = Math.max(120, Math.floor(Math.min(stageEl.clientWidth, stageEl.clientHeight)));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  canvas.style.width = canvas.style.height = side + 'px';
+  arenaEl.style.width = arenaEl.style.height = side + 'px';
+  canvas.width = canvas.height = Math.round(side * dpr);
+  scale = canvas.width / W;
+}
+window.addEventListener('resize', resize);
+new ResizeObserver(resize).observe(stageEl);
+
+// ---------------------------------------------------------------- dessin des pierres
+function tracePath(c, pts) {
+  c.beginPath();
+  c.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+  c.closePath();
+}
+function drawStoneShape(c, type, pts, R) {
+  c.lineJoin = 'round';
+  tracePath(c, pts);
+  c.fillStyle = type.fill; c.fill();
+  c.lineWidth = 2.5; c.strokeStyle = type.stroke; c.stroke();
+  c.save();                                   // reflet clair
+  c.translate(-R * 0.1, -R * 0.1); c.scale(0.55, 0.55);
+  tracePath(c, pts);
+  c.fillStyle = 'rgba(255,255,255,.14)'; c.fill();
+  c.restore();
+}
+function boundR(pts) {
+  let m = 0;
+  for (const p of pts) m = Math.max(m, Math.hypot(p[0], p[1]));
+  return m;
+}
+
+// icônes de collection
+const iconEls = TYPES.map((type) => {
+  const wrap = document.createElement('div');
+  wrap.className = 'stoneIcon';
+  wrap.title = type.name;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 72;
+  const c = cv.getContext('2d');
+  const pts = type.make(), R = boundR(pts);
+  c.translate(36, 36); c.scale(28 / R, 28 / R); c.rotate(-0.35);
+  drawStoneShape(c, type, pts, R);
+  wrap.appendChild(cv);
+  wrap.appendChild(document.createElement('i'));     // barre de progression x/10
+  collEl.appendChild(wrap);
+  return wrap;
+});
+
+// ---------------------------------------------------------------- sons (très légers)
+let actx = null;
+function initAudio() {
+  if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+  try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; }
+}
+function tone(f0, f1, dur, vol, type) {
+  if (!actx) return;
+  const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type || 'sine';
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t); o.stop(t + dur);
+}
+function shatterSound() {
+  if (!actx) return;
+  const len = actx.sampleRate * 0.45, buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.5);
+  const src = actx.createBufferSource(), hp = actx.createBiquadFilter(), g = actx.createGain();
+  src.buffer = buf; hp.type = 'highpass'; hp.frequency.value = 2500; g.gain.value = 0.35;
+  src.connect(hp).connect(g).connect(actx.destination);
+  src.start();
+  tone(2400, 900, 0.25, 0.08, 'triangle');
+}
+
+// ---------------------------------------------------------------- classements (stockés sur l'appareil)
+function loadScores() {
+  try { const v = JSON.parse(localStorage.getItem(STORE_KEY)); return Array.isArray(v) ? v : memScores; }
+  catch (e) { return memScores; }
+}
+let memScores = [];             // secours si le stockage du navigateur est indisponible
+function sameMonth(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth(); }
+function sameDay(a, b) { return sameMonth(a, b) && a.getDate() === b.getDate(); }
+function saveScore(s) {
+  const now = new Date();
+  const entry = { s, t: now.getTime() };
+  let all = loadScores().filter(e => sameMonth(new Date(e.t), now));
+  all.push(entry);
+  all.sort((a, b) => b.s - a.s);
+  // on garde le top du mois + le top de chaque jour suffit largement
+  all = all.slice(0, 200);
+  memScores = all;
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(all)); } catch (e) {}
+  return entry;
+}
+const fmt = (s) => (s / 10).toFixed(1);
+const p2 = (n) => String(n).padStart(2, '0');
+function renderBoards(lastT) {
+  const now = new Date();
+  const month = loadScores().filter(e => sameMonth(new Date(e.t), now)).sort((a, b) => b.s - a.s);
+  const day = month.filter(e => sameDay(new Date(e.t), now));
+  const fill = (id, list, label) => {
+    const ol = document.getElementById(id);
+    ol.innerHTML = '';
+    for (let i = 0; i < BOARD_SIZE; i++) {
+      const li = document.createElement('li');
+      const e = list[i];
+      if (e) {
+        if (e.t === lastT) li.className = 'me';
+        li.innerHTML = `<span class="rk">${i + 1}</span><span class="sc">${fmt(e.s)} s</span><span class="dt">${label(new Date(e.t))}</span>`;
+      } else {
+        li.className = 'empty';
+        li.innerHTML = `<span class="rk">${i + 1}</span><span class="sc">—</span>`;
+      }
+      ol.appendChild(li);
+    }
+  };
+  fill('dayList', day, d => `${p2(d.getHours())}:${p2(d.getMinutes())}`);
+  fill('monthList', month, d => `${p2(d.getDate())}/${p2(d.getMonth() + 1)}`);
+  return { dayBest: day[0], monthBest: month[0] };
+}
+
+// ---------------------------------------------------------------- état du jeu
+let state = 'menu';             // menu | play | dead
+let stones = [], shards = [], rings = [];
+const ball = { x: W / 2, y: W / 2 };
+let time = 0;                   // temps de survie
+let diff = 0, growth = 1;       // difficulté et vitesse à laquelle elle monte
+let cycleT = 0;                 // temps depuis le début du cycle de collection
+let respite = 0, spawnT = 0, shake = 0, flash = 0, safe = 0, deadT = 0, waves = 0;
+let shakePow = 30;
+let collected = new Set();                 // types validés
+let counts = TYPES.map(() => 0);           // pierres passées par type
+let shieldOn = false, pickup = null, pickupT = 8;
+function hexRgb(h) { return `${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)}`; }
+function burst(x, y, n, col, spMin, spMax, sizeMin, sizeMax, lifeMin, lifeMax) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2), sp = rand(spMin, spMax);
+    shards.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, col,
+      a: rand(0, 6.28), spin: rand(-14, 14), size: rand(sizeMin, sizeMax), life: rand(lifeMin, lifeMax), t: 0 });
+  }
+}
+function setProgress(i) {
+  iconEls[i].lastChild.style.width = Math.min(100, counts[i] / NEED * 100) + '%';
+  iconEls[i].classList.toggle('some', counts[i] > 0);
+  iconEls[i].title = `${TYPES[i].name} ${Math.min(counts[i], NEED)}/${NEED}`;
+}
+let best = 0;
+let lastShown = -1;
+
+function setCollected(i, on) {
+  iconEls[i].classList.toggle('on', on);
+  if (on) {
+    iconEls[i].classList.add('pop');
+    setTimeout(() => iconEls[i].classList.remove('pop'), 220);
+  }
+}
+function resetCollection() {
+  collected.clear();
+  counts = TYPES.map(() => 0);
+  iconEls.forEach((el, i) => { el.classList.remove('on'); setProgress(i); });
+}
+
+function start(e) {
+  initAudio();
+  state = 'play';
+  stones = []; shards = []; rings = [];
+  time = 0; diff = 0; growth = 1; cycleT = 0; respite = 0; waves = 0;
+  spawnT = 0.5; safe = 1; shake = 0; flash = 0;
+  shieldOn = false; pickup = null; pickupT = rand(7, 11);
+  resetCollection();
+  ball.x = W / 2; ball.y = W / 2;
+  if (e) setFromMouse(e);
+  overlay.classList.add('hidden');
+  document.body.classList.add('playing');
+  updateSub();
+}
+
+function die() {
+  state = 'dead'; deadT = 0; shake = 0.5; shakePow = 70; flash = 0.45;
+  pickup = null;
+  document.body.classList.remove('playing');
+  document.body.classList.remove('quake'); void document.body.offsetWidth; document.body.classList.add('quake');
+  setTimeout(() => document.body.classList.remove('quake'), 520);
+  const glass = '190,232,255';
+  burst(ball.x, ball.y, 70, glass, 150, 900, 5, 15, 0.9, 1.9);       // gros éclats
+  burst(ball.x, ball.y, 70, '255,255,255', 500, 1700, 2, 6, 0.5, 1.2); // éclats fins très rapides
+  burst(ball.x, ball.y, 40, glass, 40, 260, 3, 9, 1.2, 2.2);          // débris lents
+  rings.push({ x: ball.x, y: ball.y, t: 0, sp: 1100, col: '255,255,255', w: 18 });
+  rings.push({ x: ball.x, y: ball.y, t: -0.08, sp: 700, col: glass, w: 10 });
+  shatterSound();
+  if (navigator.vibrate) { try { navigator.vibrate(120); } catch (e) {} }
+
+  const s = Math.floor(time * 10);
+  const before = renderBoards();
+  const entry = saveScore(s);
+  renderBoards(entry.t);
+  let note = '';
+  if (!before.monthBest || s > before.monthBest.s) note = 'Nouveau record du mois !';
+  else if (!before.dayBest || s > before.dayBest.s) note = 'Nouveau record du jour !';
+  best = Math.max(best, s);
+  ovTitle.textContent = 'Éclatée !';
+  ovScore.textContent = fmt(s) + ' s';
+  ovNote.textContent = note;
+  ovHint.textContent = waves ? `${waves} onde${waves > 1 ? 's' : ''} de choc déclenchée${waves > 1 ? 's' : ''}` : '';
+  ovBtn.textContent = 'Rejouer';
+  updateSub();
+  setTimeout(() => { if (state === 'dead') overlay.classList.remove('hidden'); }, 650);
+}
+
+function shockwave() {
+  waves++;
+  rings.push({ x: ball.x, y: ball.y, t: 0, sp: 1700, col: '143,220,255', w: 26 });
+  for (const s of stones) {
+    let dx = s.x - ball.x, dy = s.y - ball.y;
+    const d = Math.hypot(dx, dy) || 1;
+    s.vx = dx / d * 1500; s.vy = dy / d * 1500;
+    s.spin = (s.spin || 2) * 4;
+    s.ejected = true;
+  }
+  respite = RESPITE;
+  cycleT = 0;
+  diff *= 0.75;           // la difficulté redescend un peu…
+  growth *= 1.2;          // …puis remonte plus vite
+  flash = 0.3; shake = 0.25; shakePow = 30;
+  tone(90, 40, 0.6, 0.35, 'sine');
+  tone(500, 1500, 0.35, 0.08, 'triangle');
+  if (navigator.vibrate) { try { navigator.vibrate(60); } catch (e) {} }
+  setTimeout(resetCollection, 500);
+  updateSub();
+}
+
+function updateSub() {
+  subEl.textContent = `Record ${best ? fmt(best) + ' s' : '—'}` + (waves ? ` · Onde ×${waves}` : '');
+}
+
+// ---------------------------------------------------------------- pierres
+function pickType() {
+  let total = 0;
+  const avail = [];
+  for (let i = 0; i < TYPES.length; i++) {
+    if (state !== 'play' || cycleT >= TYPES[i].unlock) {
+      // une pierre qui manque à la collection sort un peu plus souvent
+      const w = TYPES[i].weight * (state === 'play' && !collected.has(i) ? 2 : 1);
+      avail.push([i, w]); total += w;
+    }
+  }
+  let r = Math.random() * total;
+  for (const [i, w] of avail) { if ((r -= w) <= 0) return i; }
+  return avail[0][0];
+}
+
+function spawn() {
+  const ti = pickType(), type = TYPES[ti];
+  const pts = type.make(), R = boundR(pts);
+  const side = Math.floor(Math.random() * 4), p = rand(0, W);
+  let x, y;
+  if (side === 0) { x = p; y = -R; }
+  else if (side === 1) { x = W + R; y = p; }
+  else if (side === 2) { x = p; y = W + R; }
+  else { x = -R; y = p; }
+  // direction : vers un point au hasard de la zone, parfois vers la bille (pas de coin tranquille)
+  let tx, ty;
+  if (state === 'play' && Math.random() < 0.3) { tx = ball.x + rand(-130, 130); ty = ball.y + rand(-130, 130); }
+  else { tx = rand(120, W - 120); ty = rand(120, W - 120); }
+  const dx = tx - x, dy = ty - y, d = Math.hypot(dx, dy) || 1;
+  const speedF = Math.min(4.5, 1 + 0.022 * diff);
+  const sp = BASE_SPEED * speedF * type.speed * rand(0.75, 1.25);
+  stones.push({
+    ti, type, pts, R, x, y,
+    vx: dx / d * sp, vy: dy / d * sp,
+    a: type.spin ? rand(0, 6.28) : Math.atan2(dy, dx),
+    spin: type.spin ? rand(-type.spin, type.spin) : 0,
+    entered: false, ejected: false, life: 0,
+  });
+}
+
+function hits(s, bx, by, br) {
+  const dx = bx - s.x, dy = by - s.y;
+  const reach = s.R + br;
+  if (dx * dx + dy * dy > reach * reach) return false;
+  const c = Math.cos(-s.a), sn = Math.sin(-s.a);
+  const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+  const pts = s.pts, n = pts.length;
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const ax = pts[j][0], ay = pts[j][1], bx2 = pts[i][0], by2 = pts[i][1];
+    if ((ay > ly) !== (by2 > ly) && lx < (bx2 - ax) * (ly - ay) / (by2 - ay) + ax) inside = !inside;
+    const ex = bx2 - ax, ey = by2 - ay;
+    const t = clamp(((lx - ax) * ex + (ly - ay) * ey) / (ex * ex + ey * ey || 1), 0, 1);
+    const qx = ax + ex * t - lx, qy = ay + ey * t - ly;
+    if (qx * qx + qy * qy < br * br) return true;
+  }
+  return inside;
+}
+
+// ---------------------------------------------------------------- contrôles
+function setFromMouse(e) {
+  const r = canvas.getBoundingClientRect();
+  ball.x = clamp((e.clientX - r.left) / r.width * W, BALL_R, W - BALL_R);
+  ball.y = clamp((e.clientY - r.top) / r.height * W, BALL_R, W - BALL_R);
+}
+// souris comme doigt : la bille est exactement sous le pointeur
+let touchId = null;
+window.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'mouse') touchId = e.pointerId;
+  if (state === 'play') setFromMouse(e);
+});
+window.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse' && touchId !== e.pointerId) return;   // un seul doigt pilote
+  if (state === 'play') setFromMouse(e);
+}, { passive: true });
+const endTouch = (e) => { if (touchId === e.pointerId) touchId = null; };
+window.addEventListener('pointerup', endTouch);
+window.addEventListener('pointercancel', endTouch);
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+overlay.addEventListener('pointerdown', (e) => {
+  if (state === 'menu' || (state === 'dead' && deadT > 0.65)) start(e);
+});
+window.addEventListener('keydown', (e) => {
+  if ((e.key === ' ' || e.key === 'Enter') && (state === 'menu' || (state === 'dead' && deadT > 0.65))) start();
+});
+
+// ---------------------------------------------------------------- boucle
+function update(dt) {
+  if (state === 'play') {
+    time += dt;
+    diff += growth * dt;
+    if (safe > 0) safe -= dt;
+    if (respite > 0) respite -= dt; else cycleT += dt;
+  } else if (state === 'dead') deadT += dt;
+  if (shake > 0) shake -= dt;
+  if (flash > 0) flash -= dt;
+
+  // apparition
+  if (respite <= 0) {
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      spawn();
+      spawnT += Math.max(0.11, 0.85 / (1 + 0.035 * diff)) * rand(0.7, 1.3);
+    }
+  }
+
+  // pierres
+  for (let i = stones.length - 1; i >= 0; i--) {
+    const s = stones[i];
+    s.x += s.vx * dt; s.y += s.vy * dt; s.a += s.spin * dt; s.life += dt;
+    const inside = s.x > 0 && s.x < W && s.y > 0 && s.y < W;
+    if (inside) s.entered = true;
+    const gone = s.x < -s.R || s.x > W + s.R || s.y < -s.R || s.y > W + s.R;
+    if ((gone && (s.entered || s.ejected || s.life > 1)) || s.life > 30) {
+      stones.splice(i, 1);
+      if (state === 'play' && !s.ejected && s.entered && respite <= 0 && !collected.has(s.ti)) {
+        counts[s.ti]++;
+        setProgress(s.ti);
+        if (counts[s.ti] >= NEED) {
+          collected.add(s.ti);
+          setCollected(s.ti, true);
+          tone(660 + collected.size * 90, 990 + collected.size * 90, 0.12, 0.06, 'sine');
+          if (collected.size === TYPES.length) shockwave();
+        }
+      }
+      continue;
+    }
+    if (state === 'play' && safe <= 0 && !s.ejected && hits(s, ball.x, ball.y, shieldOn ? SHIELD_HIT : HIT_R)) {
+      if (shieldOn) {                      // le bouclier éclate et emporte la pierre avec lui
+        shieldOn = false;
+        stones.splice(i, 1);
+        burst(s.x, s.y, 14 + Math.round(s.R / 3), hexRgb(s.type.fill), 80, 520, 3, 5 + s.R / 5, 0.5, 1.1);
+        burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
+        rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
+        safe = 0.35; shake = 0.2; shakePow = 30; flash = 0.12;
+        pickupT = rand(10, 18);
+        tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
+        if (navigator.vibrate) { try { navigator.vibrate(40); } catch (e) {} }
+      } else die();
+    }
+  }
+
+  // bonus bouclier : 2 s visible, 1 s clignotant, puis disparaît
+  if (state === 'play') {
+    if (pickup) {
+      pickup.t += dt;
+      if (Math.hypot(pickup.x - ball.x, pickup.y - ball.y) < BALL_R + 26) {
+        pickup = null; shieldOn = true;
+        tone(520, 1040, 0.18, 0.1, 'sine'); tone(780, 1560, 0.25, 0.06, 'triangle');
+      } else if (pickup.t > 3) { pickup = null; pickupT = rand(10, 18); }
+    } else if (!shieldOn && respite <= 0) {
+      pickupT -= dt;
+      if (pickupT <= 0) {
+        let x, y, tries = 0;
+        do { x = rand(110, W - 110); y = rand(110, W - 110); }
+        while (Math.hypot(x - ball.x, y - ball.y) < 260 && ++tries < 20);
+        pickup = { x, y, t: 0 };
+        tone(900, 1200, 0.1, 0.04, 'sine');
+      }
+    }
+  }
+
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const p = shards[i];
+    p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.a += p.spin * dt;
+    p.vx *= Math.pow(0.12, dt); p.vy *= Math.pow(0.12, dt);
+    if (p.t > p.life) shards.splice(i, 1);
+  }
+  for (let i = rings.length - 1; i >= 0; i--) { rings[i].t += dt; if (rings[i].t > 0.9) rings.splice(i, 1); }
+
+  if (state === 'play') {
+    const s = Math.floor(time * 10);
+    if (s !== lastShown) { lastShown = s; scoreEl.firstChild.nodeValue = fmt(s); }
+  }
+}
+
+function draw() {
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, W, W);
+  if (shake > 0) ctx.translate(rand(-1, 1) * shake * shakePow, rand(-1, 1) * shake * shakePow);
+
+  // quadrillage discret
+  ctx.strokeStyle = 'rgba(255,255,255,.035)'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 100; i < W; i += 100) { ctx.moveTo(i, 0); ctx.lineTo(i, W); ctx.moveTo(0, i); ctx.lineTo(W, i); }
+  ctx.stroke();
+
+  // ondes de choc
+  for (const r of rings) {
+    if (r.t < 0) continue;
+    const k = r.t / 0.9, rad = 30 + r.t * r.sp;
+    ctx.beginPath(); ctx.arc(r.x, r.y, rad, 0, 6.2832);
+    ctx.strokeStyle = `rgba(${r.col},${(1 - k) * 0.9})`; ctx.lineWidth = r.w * (1 - k) + 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(r.x, r.y, rad * 0.82, 0, 6.2832);
+    ctx.strokeStyle = `rgba(255,255,255,${(1 - k) * 0.35})`; ctx.lineWidth = 6; ctx.stroke();
+  }
+
+  // bonus bouclier posé sur la zone
+  if (pickup && (pickup.t < 2 || Math.floor(pickup.t * 9) % 2 === 0)) {
+    const { x, y } = pickup, pop = Math.min(1, pickup.t * 6), pr = 26 * pop + Math.sin(pickup.t * 7) * 1.5;
+    const pg = ctx.createRadialGradient(x, y, 4, x, y, pr * 1.9);
+    pg.addColorStop(0, 'rgba(120,255,190,.35)'); pg.addColorStop(1, 'rgba(120,255,190,0)');
+    ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(x, y, pr * 1.9, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, pr, 0, 6.2832);
+    ctx.fillStyle = 'rgba(30,60,50,.85)'; ctx.fill();
+    ctx.strokeStyle = '#7dffbe'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath();                       // petit écusson
+    ctx.moveTo(x, y - 14 * pop); ctx.lineTo(x + 12 * pop, y - 9 * pop);
+    ctx.quadraticCurveTo(x + 12 * pop, y + 8 * pop, x, y + 15 * pop);
+    ctx.quadraticCurveTo(x - 12 * pop, y + 8 * pop, x - 12 * pop, y - 9 * pop);
+    ctx.closePath();
+    ctx.fillStyle = '#7dffbe'; ctx.fill();
+  }
+
+  // pierres
+  for (const s of stones) {
+    ctx.save();
+    ctx.translate(s.x, s.y); ctx.rotate(s.a);
+    drawStoneShape(ctx, s.type, s.pts, s.R);
+    ctx.restore();
+  }
+
+  // bille de verre
+  if (state === 'play') {
+    const blink = safe > 0 && Math.floor(safe * 10) % 2 === 0;
+    ctx.globalAlpha = blink ? 0.45 : 1;
+    const { x, y } = ball;
+    const halo = ctx.createRadialGradient(x, y, BALL_R * 0.6, x, y, BALL_R * 2.4);
+    halo.addColorStop(0, 'rgba(143,220,255,.22)'); halo.addColorStop(1, 'rgba(143,220,255,0)');
+    ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(x, y, BALL_R * 2.4, 0, 6.2832); ctx.fill();
+    const g = ctx.createRadialGradient(x - 6, y - 7, 2, x, y, BALL_R);
+    g.addColorStop(0, 'rgba(240,252,255,.95)');
+    g.addColorStop(0.35, 'rgba(150,222,255,.55)');
+    g.addColorStop(1, 'rgba(70,150,210,.35)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, BALL_R, 0, 6.2832); ctx.fill();
+    ctx.strokeStyle = 'rgba(210,242,255,.9)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.beginPath(); ctx.ellipse(x - 7, y - 8, 5, 3, -0.7, 0, 6.2832); ctx.fill();
+    if (shieldOn) {                        // enveloppe protectrice
+      const sr = SHIELD_R + Math.sin(time * 5) * 1.2;
+      const sg = ctx.createRadialGradient(x, y, BALL_R, x, y, sr);
+      sg.addColorStop(0, 'rgba(120,255,190,0)'); sg.addColorStop(1, 'rgba(120,255,190,.28)');
+      ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(x, y, sr, 0, 6.2832); ctx.fill();
+      ctx.strokeStyle = 'rgba(140,255,200,.95)'; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // éclats de verre
+  for (const p of shards) {
+    const k = 1 - p.t / p.life;
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a);
+    ctx.beginPath(); ctx.moveTo(p.size, 0); ctx.lineTo(-p.size * 0.6, p.size * 0.5); ctx.lineTo(-p.size * 0.4, -p.size * 0.6); ctx.closePath();
+    ctx.fillStyle = `rgba(${p.col},${k * 0.85})`; ctx.fill();
+    ctx.strokeStyle = `rgba(255,255,255,${k * 0.8})`; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+  }
+
+  // répit
+  if (state === 'play' && respite > 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(143,220,255,${Math.min(1, respite)})`;
+    ctx.font = '700 34px system-ui, sans-serif';
+    ctx.fillText('ONDE DE CHOC', W / 2, 80);
+    ctx.font = '500 24px system-ui, sans-serif';
+    ctx.fillText('répit ' + Math.ceil(respite) + ' s', W / 2, 116);
+  }
+
+  if (flash > 0) {
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillStyle = `rgba(200,238,255,${flash * 1.4})`;
+    ctx.fillRect(0, 0, W, W);
+  }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- démarrage
+resize();
+const init = renderBoards();
+best = init.monthBest ? init.monthBest.s : 0;
+updateSub();
+requestAnimationFrame(frame);
+
+// hors ligne : enregistre le jeu sur l'appareil (uniquement quand il est servi en http/https)
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+// petite fenêtre de test/débogage
+window.__game = { get state() { return state; }, get stones() { return stones; }, ball, get time() { return time; },
+  get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
+  get counts() { return counts; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
+  set pickupT(v) { pickupT = v; }, get shards() { return shards.length; },
+  set safe(v) { safe = v; } };
+})();
+</script>
+</body>
+</html>
