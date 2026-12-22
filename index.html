@@ -102,6 +102,20 @@
   #ovScore:empty, #ovNote:empty { display: none; }
   #ovNote { font-size: 14px; color: #ffd27a; font-weight: 600; }
   #ovHint { font-size: 14px; color: var(--muted); max-width: 30ch; line-height: 1.45; }
+  #seedRow {
+    display: flex; align-items: center; gap: 8px; margin-top: 6px; cursor: default;
+    font-size: 13px; color: var(--muted);
+  }
+  #seedIn {
+    width: 9.5em; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font: inherit; font-size: 15px; text-align: center;
+    user-select: text; -webkit-user-select: text; outline: none;
+  }
+  #seedIn:focus { border-color: var(--glass); }
+  #seedRnd {
+    padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
+  }
   #ovBtn {
     margin-top: 8px; padding: 12px 26px; border-radius: 999px;
     background: var(--glass); color: #06202d; font-weight: 700; font-size: 16px;
@@ -171,6 +185,11 @@
       <div id="ovNote"></div>
       <div id="ovHint">Évite les pierres le plus longtemps possible. Complète la collection pour déclencher l'onde de choc.</div>
       <div id="ovBtn">Jouer</div>
+      <div id="seedRow">
+        <label for="seedIn">Seed</label>
+        <input id="seedIn" type="text" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="seedRnd" type="button">Aléatoire</button>
+      </div>
     </div>
   </div>
 </div>
@@ -200,7 +219,30 @@ const RESPITE = 3;              // secondes de répit après l'onde
 const BOARD_SIZE = 5;
 const STORE_KEY = 'bille-de-verre:scores';
 
-const rand = (a, b) => a + Math.random() * (b - a);
+// Hasard : `rng` vaut Math.random pour le décor (éclats, tremblements), et un tirage
+// reproductible dérivé de la seed pour tout ce qui fait la partie (pierres, boucliers).
+let rng = Math.random;
+const rand = (a, b) => a + rng() * (b - a);
+function hashStr(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+function mulberry(a) {
+  return () => {
+    a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const SEED_KEY = 'bille-de-verre:seed', DEFAULT_SEED = '1';
+let seed = DEFAULT_SEED;
+try { seed = localStorage.getItem(SEED_KEY) || DEFAULT_SEED; } catch (e) {}
+// chaque pierre (et chaque bouclier) a son propre tirage, numéroté : la n-ième pierre est donc
+// toujours la même pour une seed donnée, quoi qu'il se soit passé avant dans la partie
+const seeded = (kind, n) => mulberry(hashStr(seed + '|' + kind + '|' + n));
+let stoneIdx = 0, pickIdx = 0;
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
 function blob(r, n, jitter) {            // caillou irrégulier
@@ -344,12 +386,12 @@ function sameMonth(a, b) { return a.getFullYear() === b.getFullYear() && a.getMo
 function sameDay(a, b) { return sameMonth(a, b) && a.getDate() === b.getDate(); }
 function saveScore(s) {
   const now = new Date();
-  const entry = { s, t: now.getTime() };
+  const entry = { s, t: now.getTime(), seed };
   let all = loadScores().filter(e => sameMonth(new Date(e.t), now));
   all.push(entry);
   all.sort((a, b) => b.s - a.s);
   // on garde le top du mois + le top de chaque jour suffit largement
-  all = all.slice(0, 200);
+  all = all.slice(0, 400);
   memScores = all;
   try { localStorage.setItem(STORE_KEY, JSON.stringify(all)); } catch (e) {}
   return entry;
@@ -358,7 +400,7 @@ const fmt = (s) => (s / 10).toFixed(1);
 const p2 = (n) => String(n).padStart(2, '0');
 function renderBoards(lastT) {
   const now = new Date();
-  const month = loadScores().filter(e => sameMonth(new Date(e.t), now)).sort((a, b) => b.s - a.s);
+  const month = loadScores().filter(e => e.seed === seed && sameMonth(new Date(e.t), now)).sort((a, b) => b.s - a.s);
   const day = month.filter(e => sameDay(new Date(e.t), now));
   const fill = (id, list, label) => {
     const ol = document.getElementById(id);
@@ -424,11 +466,13 @@ function resetCollection() {
 
 function start(e) {
   initAudio();
+  if (document.activeElement === seedIn) { seedIn.blur(); setSeed(seedIn.value); }
   state = 'play';
   stones = []; shards = []; rings = [];
   time = 0; diff = 0; growth = 1; cycleT = 0; respite = 0; waves = 0;
   spawnT = 0.5; safe = 1; shake = 0; flash = 0;
-  shieldOn = false; pickup = null; pickupT = rand(7, 11);
+  stoneIdx = 0; pickIdx = 0;
+  shieldOn = false; pickup = null; pickupT = pickupDelay(true);
   resetCollection();
   ball.x = W / 2; ball.y = W / 2;
   if (e && e.pointerType === 'mouse') setFromMouse(e);
@@ -497,6 +541,13 @@ function updateSub() {
 }
 
 // ---------------------------------------------------------------- pierres
+function pickupDelay(first) {
+  rng = seeded('d', pickIdx);
+  const d = first ? rand(7, 11) : rand(10, 18);
+  rng = Math.random;
+  return d;
+}
+
 function pickType() {
   let total = 0;
   const avail = [];
@@ -507,15 +558,16 @@ function pickType() {
       avail.push([i, w]); total += w;
     }
   }
-  let r = Math.random() * total;
+  let r = rng() * total;
   for (const [i, w] of avail) { if ((r -= w) <= 0) return i; }
   return avail[0][0];
 }
 
 function spawn() {
+  if (state === 'play') rng = seeded('s', stoneIdx++);    // hors partie : pierres de décor, au hasard
   const ti = pickType(), type = TYPES[ti];
   const pts = type.make(), R = boundR(pts);
-  const side = Math.floor(Math.random() * 4), p = rand(0, W);
+  const side = Math.floor(rng() * 4), p = rand(0, W);
   let x, y;
   if (side === 0) { x = p; y = -R; }
   else if (side === 1) { x = W + R; y = p; }
@@ -523,7 +575,7 @@ function spawn() {
   else { x = -R; y = p; }
   // direction : vers un point au hasard de la zone, parfois vers la bille (pas de coin tranquille)
   let tx, ty;
-  if (state === 'play' && Math.random() < 0.3) { tx = ball.x + rand(-130, 130); ty = ball.y + rand(-130, 130); }
+  if (state === 'play' && rng() < 0.3) { tx = ball.x + rand(-130, 130); ty = ball.y + rand(-130, 130); }
   else { tx = rand(120, W - 120); ty = rand(120, W - 120); }
   const dx = tx - x, dy = ty - y, d = Math.hypot(dx, dy) || 1;
   const speedF = Math.min(4.5, 1 + 0.022 * diff);
@@ -535,6 +587,9 @@ function spawn() {
     spin: type.spin ? rand(-type.spin, type.spin) : 0,
     entered: false, ejected: false, life: 0,
   });
+  const jitter = rand(0.7, 1.3);        // écart avant la pierre suivante
+  rng = Math.random;
+  return jitter;
 }
 
 function hits(s, bx, by, br) {
@@ -593,7 +648,24 @@ document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: fal
 overlay.addEventListener('pointerdown', (e) => {
   if (state === 'menu' || (state === 'dead' && deadT > 0.65)) start(e);
 });
+// ---- seed : même seed = même partie
+const seedIn = document.getElementById('seedIn'), seedRow = document.getElementById('seedRow');
+seedIn.value = seed;
+function setSeed(v) {
+  seed = String(v).trim().slice(0, 16) || DEFAULT_SEED;
+  seedIn.value = seed;
+  try { localStorage.setItem(SEED_KEY, seed); } catch (e) {}
+  const b = renderBoards();              // le classement est propre à chaque seed
+  best = b.monthBest ? b.monthBest.s : 0;
+  updateSub();
+}
+seedRow.addEventListener('pointerdown', (e) => e.stopPropagation());   // ne lance pas la partie
+seedIn.addEventListener('change', () => setSeed(seedIn.value));
+seedIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') seedIn.blur(); });
+document.getElementById('seedRnd').addEventListener('click', () => setSeed(Math.floor(Math.random() * 1e6)));
+
 window.addEventListener('keydown', (e) => {
+  if (e.target === seedIn) return;
   if ((e.key === ' ' || e.key === 'Enter') && (state === 'menu' || (state === 'dead' && deadT > 0.65))) start();
 });
 
@@ -612,8 +684,7 @@ function update(dt) {
   if (respite <= 0) {
     spawnT -= dt;
     if (spawnT <= 0) {
-      spawn();
-      spawnT += Math.max(0.11, 0.85 / (1 + 0.035 * diff)) * rand(0.7, 1.3);
+      spawnT += Math.max(0.11, 0.85 / (1 + 0.035 * diff)) * spawn();
     }
   }
 
@@ -646,7 +717,7 @@ function update(dt) {
         burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
         rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
         safe = 0.35; shake = 0.2; shakePow = 30; flash = 0.12;
-        pickupT = rand(10, 18);
+        pickupT = pickupDelay();
         tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
         if (navigator.vibrate) { try { navigator.vibrate(40); } catch (e) {} }
       } else die();
@@ -660,13 +731,15 @@ function update(dt) {
       if (Math.hypot(pickup.x - ball.x, pickup.y - ball.y) < BALL_R + 26) {
         pickup = null; shieldOn = true;
         tone(520, 1040, 0.18, 0.1, 'sine'); tone(780, 1560, 0.25, 0.06, 'triangle');
-      } else if (pickup.t > 3) { pickup = null; pickupT = rand(10, 18); }
+      } else if (pickup.t > 3) { pickup = null; pickupT = pickupDelay(); }
     } else if (!shieldOn && respite <= 0) {
       pickupT -= dt;
       if (pickupT <= 0) {
         let x, y, tries = 0;
+        rng = seeded('p', pickIdx++);
         do { x = rand(110, W - 110); y = rand(110, W - 110); }
         while (Math.hypot(x - ball.x, y - ball.y) < 260 && ++tries < 20);
+        rng = Math.random;
         pickup = { x, y, t: 0 };
         tone(900, 1200, 0.1, 0.04, 'sine');
       }
@@ -813,7 +886,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // petite fenêtre de test/débogage
 window.__game = { get state() { return state; }, get stones() { return stones; }, ball, get time() { return time; },
   get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
-  get counts() { return counts; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
+  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, get shield() { return shieldOn; }, get pickup() { return pickup; },
   set pickupT(v) { pickupT = v; }, get shards() { return shards.length; },
   set safe(v) { safe = v; } };
 })();
