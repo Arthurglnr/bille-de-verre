@@ -107,6 +107,18 @@
     background: var(--glass); color: #06202d; font-weight: 700; font-size: 16px;
   }
 
+  /* ---- Joystick tactile ---- */
+  #joy {
+    position: fixed; left: 0; top: 0; width: 120px; height: 120px; margin: -60px 0 0 -60px;
+    border-radius: 50%; border: 2px solid rgba(143,220,255,.35); background: rgba(143,220,255,.07);
+    pointer-events: none; opacity: 0; transition: opacity .12s; z-index: 5;
+  }
+  #joy.on { opacity: 1; }
+  #knob {
+    position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+    border-radius: 50%; background: rgba(143,220,255,.5); border: 2px solid rgba(215,244,255,.8);
+  }
+
   /* ---- Bas : classements ---- */
   #boards {
     width: 100%; max-width: 640px; flex: 0 0 auto;
@@ -152,6 +164,8 @@
   <div class="board"><h2>Ce mois</h2><ol id="monthList"></ol></div>
 </div>
 
+<div id="joy"><div id="knob"></div></div>
+
 <script>
 (() => {
 'use strict';
@@ -163,6 +177,8 @@ const HIT_R = 16;               // rayon de collision (un peu indulgent)
 const BASE_SPEED = 170;         // vitesse des pierres au départ (unités/s)
 const SHIELD_R = 32;             // rayon visible du bouclier
 const SHIELD_HIT = 29;          // la bille protégée a une hitbox un peu plus grande
+const JOY_R = 60;                // rayon du joystick tactile (pixels écran)
+const BALL_SPEED = 950;         // vitesse max de la bille au joystick (unités/s)
 const NEED = 10;                // pierres d'un même type à laisser passer pour le valider
 const RESPITE = 3;              // secondes de répit après l'onde
 const BOARD_SIZE = 5;
@@ -352,7 +368,7 @@ function renderBoards(lastT) {
 // ---------------------------------------------------------------- état du jeu
 let state = 'menu';             // menu | play | dead
 let stones = [], shards = [], rings = [];
-const ball = { x: W / 2, y: W / 2 };
+const ball = { x: W / 2, y: W / 2, vx: 0, vy: 0 };
 let time = 0;                   // temps de survie
 let diff = 0, growth = 1;       // difficulté et vitesse à laquelle elle monte
 let cycleT = 0;                 // temps depuis le début du cycle de collection
@@ -399,7 +415,9 @@ function start(e) {
   shieldOn = false; pickup = null; pickupT = rand(7, 11);
   resetCollection();
   ball.x = W / 2; ball.y = W / 2;
-  if (e) setFromMouse(e);
+  ball.vx = ball.vy = 0;
+  if (e && e.pointerType === 'mouse') setFromMouse(e);
+  showJoy();
   overlay.classList.add('hidden');
   document.body.classList.add('playing');
   updateSub();
@@ -409,6 +427,7 @@ function die() {
   state = 'dead'; deadT = 0; shake = 0.5; shakePow = 70; flash = 0.45;
   pickup = null;
   document.body.classList.remove('playing');
+  joyEl.classList.remove('on');
   document.body.classList.remove('quake'); void document.body.offsetWidth; document.body.classList.add('quake');
   setTimeout(() => document.body.classList.remove('quake'), 520);
   const glass = '190,232,255';
@@ -529,17 +548,35 @@ function setFromMouse(e) {
   ball.x = clamp((e.clientX - r.left) / r.width * W, BALL_R, W - BALL_R);
   ball.y = clamp((e.clientY - r.top) / r.height * W, BALL_R, W - BALL_R);
 }
-// souris comme doigt : la bille est exactement sous le pointeur
-let touchId = null;
+// Souris : la bille est exactement sous le pointeur.
+// Tactile : joystick flottant façon slither.io — on pose le doigt n'importe où, on le fait glisser
+// dans une direction et la bille part dans ce sens ; plus on s'écarte, plus elle va vite.
+const joyEl = document.getElementById('joy'), knobEl = document.getElementById('knob');
+let joy = null;                 // { id, ox, oy, dx, dy } en pixels écran
+function showJoy() {
+  joyEl.classList.toggle('on', !!joy && state === 'play');
+  if (!joy) return;
+  joyEl.style.transform = `translate(${joy.ox}px, ${joy.oy}px)`;
+  knobEl.style.transform = `translate(${joy.dx}px, ${joy.dy}px)`;
+}
 window.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'mouse') touchId = e.pointerId;
-  if (state === 'play') setFromMouse(e);
+  if (e.pointerType === 'mouse') { if (state === 'play') setFromMouse(e); return; }
+  joy = { id: e.pointerId, ox: e.clientX, oy: e.clientY, dx: 0, dy: 0 };
+  showJoy();
 });
 window.addEventListener('pointermove', (e) => {
-  if (e.pointerType !== 'mouse' && touchId !== e.pointerId) return;   // un seul doigt pilote
-  if (state === 'play') setFromMouse(e);
+  if (e.pointerType === 'mouse') { if (state === 'play') setFromMouse(e); return; }
+  if (!joy || joy.id !== e.pointerId) return;
+  let dx = e.clientX - joy.ox, dy = e.clientY - joy.oy;
+  const d = Math.hypot(dx, dy);
+  if (d > JOY_R) {              // le socle suit le doigt : un demi-tour reste immédiat
+    joy.ox += dx * (1 - JOY_R / d); joy.oy += dy * (1 - JOY_R / d);
+    dx *= JOY_R / d; dy *= JOY_R / d;
+  }
+  joy.dx = dx; joy.dy = dy;
+  showJoy();
 }, { passive: true });
-const endTouch = (e) => { if (touchId === e.pointerId) touchId = null; };
+const endTouch = (e) => { if (joy && joy.id === e.pointerId) { joy = null; showJoy(); } };
 window.addEventListener('pointerup', endTouch);
 window.addEventListener('pointercancel', endTouch);
 document.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -558,6 +595,12 @@ function update(dt) {
     time += dt;
     diff += growth * dt;
     if (safe > 0) safe -= dt;
+    // déplacement au joystick (le doigt levé, la bille s'arrête)
+    const tx = joy ? joy.dx / JOY_R * BALL_SPEED : 0, ty = joy ? joy.dy / JOY_R * BALL_SPEED : 0;
+    const k = Math.min(1, dt * 22);
+    ball.vx += (tx - ball.vx) * k; ball.vy += (ty - ball.vy) * k;
+    ball.x = clamp(ball.x + ball.vx * dt, BALL_R, W - BALL_R);
+    ball.y = clamp(ball.y + ball.vy * dt, BALL_R, W - BALL_R);
     if (respite > 0) respite -= dt; else cycleT += dt;
   } else if (state === 'dead') deadT += dt;
   if (shake > 0) shake -= dt;
