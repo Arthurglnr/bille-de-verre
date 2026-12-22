@@ -214,7 +214,7 @@ const HIT_R = 16;               // rayon de collision (un peu indulgent)
 const BASE_SPEED = 170;         // vitesse des pierres au départ (unités/s)
 const SHIELD_R = 32;             // rayon visible du bouclier
 const SHIELD_HIT = 29;          // la bille protégée a une hitbox un peu plus grande
-const NEED = 10;                // pierres d'un même type à laisser passer pour le valider
+const NEED = 20;                // pierres d'un même type à laisser passer pour le valider
 const RESPITE = 3;              // secondes de répit après l'onde
 const BOARD_SIZE = 5;
 const STORE_KEY = 'bille-de-verre:scores';
@@ -573,10 +573,9 @@ function spawn() {
   else if (side === 1) { x = W + R; y = p; }
   else if (side === 2) { x = p; y = W + R; }
   else { x = -R; y = p; }
-  // direction : vers un point au hasard de la zone, parfois vers la bille (pas de coin tranquille)
-  let tx, ty;
-  if (state === 'play' && rng() < 0.3) { tx = ball.x + rand(-130, 130); ty = ball.y + rand(-130, 130); }
-  else { tx = rand(120, W - 120); ty = rand(120, W - 120); }
+  // direction : vers un point au hasard de la zone (aucune pierre ne vise la bille :
+  // avec la même seed, la partie est strictement la même)
+  const tx = rand(90, W - 90), ty = rand(90, W - 90);
   const dx = tx - x, dy = ty - y, d = Math.hypot(dx, dy) || 1;
   const speedF = Math.min(4.5, 1 + 0.022 * diff);
   const sp = BASE_SPEED * speedF * type.speed * rand(0.75, 1.25);
@@ -684,7 +683,7 @@ function update(dt) {
   if (respite <= 0) {
     spawnT -= dt;
     if (spawnT <= 0) {
-      spawnT += Math.max(0.11, 0.85 / (1 + 0.035 * diff)) * spawn();
+      spawnT += Math.max(0.1, 0.42 / (1 + 0.03 * diff)) * spawn();
     }
   }
 
