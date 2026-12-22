@@ -107,21 +107,37 @@
     background: var(--glass); color: #06202d; font-weight: 700; font-size: 16px;
   }
 
-  /* ---- Joystick tactile ---- */
-  #joy {
-    position: fixed; left: 0; top: 0; width: 120px; height: 120px; margin: -60px 0 0 -60px;
-    border-radius: 50%; border: 2px solid rgba(143,220,255,.35); background: rgba(143,220,255,.07);
-    pointer-events: none; opacity: 0; transition: opacity .12s; z-index: 5;
+  /* ---- Pavé tactile (téléphone) : une miniature de la zone, le doigt y pilote la bille ---- */
+  #bottom { width: 100%; max-width: 640px; flex: 0 0 auto; }
+  #pad { display: none; }
+  body.touch #bottom {
+    height: min(calc(100vw - 20px), 42dvh);
+    display: flex; justify-content: center; align-items: flex-start;
   }
-  #joy.on { opacity: 1; }
-  #knob {
-    position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
-    border-radius: 50%; background: rgba(143,220,255,.5); border: 2px solid rgba(215,244,255,.8);
+  body.touch.playing #boards { display: none; }
+  body.touch.playing #pad {
+    display: block; position: relative; height: 100%; aspect-ratio: 1;
+    border-radius: 14px; border: 1px solid #35485a;
+    background:
+      linear-gradient(rgba(255,255,255,.04) 1px, transparent 1px) 0 0 / 100% 20%,
+      linear-gradient(90deg, rgba(255,255,255,.04) 1px, transparent 1px) 0 0 / 20% 100%,
+      #141b24;
+    overflow: hidden;
   }
+  #padDot {
+    position: absolute; left: 0; top: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+    border-radius: 50%; background: rgba(143,220,255,.35); border: 2px solid rgba(215,244,255,.85);
+    pointer-events: none; will-change: transform;
+  }
+  #padHint {
+    position: absolute; inset: auto 0 12px 0; text-align: center; font-size: 12px; color: var(--muted);
+    pointer-events: none; transition: opacity .3s;
+  }
+  #pad.used #padHint { opacity: 0; }
 
   /* ---- Bas : classements ---- */
   #boards {
-    width: 100%; max-width: 640px; flex: 0 0 auto;
+    width: 100%;
     display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
   }
   .board { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
@@ -159,12 +175,14 @@
   </div>
 </div>
 
+<div id="bottom">
+<div id="pad"><div id="padDot"></div><div id="padHint">Glisse ton doigt ici pour déplacer la bille</div></div>
 <div id="boards">
   <div class="board"><h2>Aujourd'hui</h2><ol id="dayList"></ol></div>
   <div class="board"><h2>Ce mois</h2><ol id="monthList"></ol></div>
 </div>
 
-<div id="joy"><div id="knob"></div></div>
+</div>
 
 <script>
 (() => {
@@ -177,8 +195,6 @@ const HIT_R = 16;               // rayon de collision (un peu indulgent)
 const BASE_SPEED = 170;         // vitesse des pierres au départ (unités/s)
 const SHIELD_R = 32;             // rayon visible du bouclier
 const SHIELD_HIT = 29;          // la bille protégée a une hitbox un peu plus grande
-const JOY_R = 60;                // rayon du joystick tactile (pixels écran)
-const BALL_SPEED = 950;         // vitesse max de la bille au joystick (unités/s)
 const NEED = 10;                // pierres d'un même type à laisser passer pour le valider
 const RESPITE = 3;              // secondes de répit après l'onde
 const BOARD_SIZE = 5;
@@ -368,7 +384,7 @@ function renderBoards(lastT) {
 // ---------------------------------------------------------------- état du jeu
 let state = 'menu';             // menu | play | dead
 let stones = [], shards = [], rings = [];
-const ball = { x: W / 2, y: W / 2, vx: 0, vy: 0 };
+const ball = { x: W / 2, y: W / 2 };
 let time = 0;                   // temps de survie
 let diff = 0, growth = 1;       // difficulté et vitesse à laquelle elle monte
 let cycleT = 0;                 // temps depuis le début du cycle de collection
@@ -415,9 +431,8 @@ function start(e) {
   shieldOn = false; pickup = null; pickupT = rand(7, 11);
   resetCollection();
   ball.x = W / 2; ball.y = W / 2;
-  ball.vx = ball.vy = 0;
   if (e && e.pointerType === 'mouse') setFromMouse(e);
-  showJoy();
+  padId = null; padEl.classList.remove('used');
   overlay.classList.add('hidden');
   document.body.classList.add('playing');
   updateSub();
@@ -427,7 +442,6 @@ function die() {
   state = 'dead'; deadT = 0; shake = 0.5; shakePow = 70; flash = 0.45;
   pickup = null;
   document.body.classList.remove('playing');
-  joyEl.classList.remove('on');
   document.body.classList.remove('quake'); void document.body.offsetWidth; document.body.classList.add('quake');
   setTimeout(() => document.body.classList.remove('quake'), 520);
   const glass = '190,232,255';
@@ -549,34 +563,28 @@ function setFromMouse(e) {
   ball.y = clamp((e.clientY - r.top) / r.height * W, BALL_R, W - BALL_R);
 }
 // Souris : la bille est exactement sous le pointeur.
-// Tactile : joystick flottant façon slither.io — on pose le doigt n'importe où, on le fait glisser
-// dans une direction et la bille part dans ce sens ; plus on s'écarte, plus elle va vite.
-const joyEl = document.getElementById('joy'), knobEl = document.getElementById('knob');
-let joy = null;                 // { id, ox, oy, dx, dy } en pixels écran
-function showJoy() {
-  joyEl.classList.toggle('on', !!joy && state === 'play');
-  if (!joy) return;
-  joyEl.style.transform = `translate(${joy.ox}px, ${joy.oy}px)`;
-  knobEl.style.transform = `translate(${joy.dx}px, ${joy.dy}px)`;
+// Tactile : le pavé du bas est une miniature de la zone ; la position du doigt dans le pavé
+// donne la position de la bille dans la zone (même précision qu'une souris, sans doigt sur le jeu).
+const padEl = document.getElementById('pad'), padDot = document.getElementById('padDot');
+if (window.matchMedia && matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+let padId = null;
+function setFromPad(e) {
+  const r = padEl.getBoundingClientRect();
+  ball.x = clamp((e.clientX - r.left) / r.width * W, BALL_R, W - BALL_R);
+  ball.y = clamp((e.clientY - r.top) / r.height * W, BALL_R, W - BALL_R);
 }
 window.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse') { if (state === 'play') setFromMouse(e); return; }
-  joy = { id: e.pointerId, ox: e.clientX, oy: e.clientY, dx: 0, dy: 0 };
-  showJoy();
+  if (!document.body.classList.contains('touch')) { document.body.classList.add('touch'); resize(); }
+  if (state === 'play' && padEl.contains(e.target)) {
+    padId = e.pointerId; padEl.classList.add('used'); setFromPad(e);
+  }
 });
 window.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') { if (state === 'play') setFromMouse(e); return; }
-  if (!joy || joy.id !== e.pointerId) return;
-  let dx = e.clientX - joy.ox, dy = e.clientY - joy.oy;
-  const d = Math.hypot(dx, dy);
-  if (d > JOY_R) {              // le socle suit le doigt : un demi-tour reste immédiat
-    joy.ox += dx * (1 - JOY_R / d); joy.oy += dy * (1 - JOY_R / d);
-    dx *= JOY_R / d; dy *= JOY_R / d;
-  }
-  joy.dx = dx; joy.dy = dy;
-  showJoy();
+  if (padId === e.pointerId && state === 'play') setFromPad(e);   // le doigt peut déborder du pavé
 }, { passive: true });
-const endTouch = (e) => { if (joy && joy.id === e.pointerId) { joy = null; showJoy(); } };
+const endTouch = (e) => { if (padId === e.pointerId) padId = null; };
 window.addEventListener('pointerup', endTouch);
 window.addEventListener('pointercancel', endTouch);
 document.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -595,12 +603,6 @@ function update(dt) {
     time += dt;
     diff += growth * dt;
     if (safe > 0) safe -= dt;
-    // déplacement au joystick (le doigt levé, la bille s'arrête)
-    const tx = joy ? joy.dx / JOY_R * BALL_SPEED : 0, ty = joy ? joy.dy / JOY_R * BALL_SPEED : 0;
-    const k = Math.min(1, dt * 22);
-    ball.vx += (tx - ball.vx) * k; ball.vy += (ty - ball.vy) * k;
-    ball.x = clamp(ball.x + ball.vx * dt, BALL_R, W - BALL_R);
-    ball.y = clamp(ball.y + ball.vy * dt, BALL_R, W - BALL_R);
     if (respite > 0) respite -= dt; else cycleT += dt;
   } else if (state === 'dead') deadT += dt;
   if (shake > 0) shake -= dt;
@@ -686,6 +688,9 @@ function update(dt) {
 }
 
 function draw() {
+  if (state === 'play' && padEl.clientWidth) {
+    padDot.style.transform = `translate(${ball.x / W * padEl.clientWidth}px, ${ball.y / W * padEl.clientHeight}px)`;
+  }
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, W, W);
   if (shake > 0) ctx.translate(rand(-1, 1) * shake * shakePow, rand(-1, 1) * shake * shakePow);
