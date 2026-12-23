@@ -592,6 +592,105 @@ function spawn() {
   return jitter;
 }
 
+// ---------------------------------------------------------------- obstacles fixes (tirés par la seed)
+// Selon la seed : aucun, un ou deux obstacles. Les pierres ricochent dessus, la bille s'y brise.
+const OB_KINDS = [
+  { name: 'Rocher',  fill: '#6d655c', stroke: '#3b352f', make: () => blob(rand(55, 90), 10, 0.22) },
+  { name: 'Statue',  fill: '#a9aeb4', stroke: '#5b6169', make: () => { const h = rand(36, 52); return box(h, h); } },
+  { name: 'Colonne', fill: '#c9c2b2', stroke: '#7d7666', make: () => { const r = rand(32, 50); return ellipse(r, r); } },
+  { name: 'Mur',     fill: '#9a4a36', stroke: '#55261a', make: () => box(rand(80, 125), rand(15, 20)) },
+];
+let obstacles = [];
+function buildMap() {
+  rng = seeded('m', 0);
+  obstacles = [];
+  const r = rng(), n = r < 0.3 ? 0 : r < 0.72 ? 1 : 2;
+  for (let i = 0; i < n; i++) {
+    const kind = OB_KINDS[Math.floor(rng() * OB_KINDS.length)];
+    const pts = kind.make(), R = boundR(pts);
+    const a = kind.name === 'Colonne' ? 0 : rand(0, Math.PI);
+    let x, y, ok, tries = 0;
+    do {
+      x = rand(130, W - 130); y = rand(130, W - 130);
+      ok = Math.hypot(x - W / 2, y - W / 2) > R + 170            // le centre (départ de la bille) reste libre
+        && obstacles.every(o => Math.hypot(x - o.x, y - o.y) > R + o.R + 130);
+    } while (!ok && ++tries < 40);
+    if (ok) obstacles.push({ kind, pts, R, x, y, a });
+  }
+  rng = Math.random;
+}
+function drawObstacle(o) {
+  const k = o.kind;
+  ctx.save();
+  ctx.translate(o.x + 7, o.y + 9); ctx.rotate(o.a);          // ombre portée
+  tracePath(ctx, o.pts); ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.translate(o.x, o.y); ctx.rotate(o.a);
+  ctx.lineJoin = 'round';
+  tracePath(ctx, o.pts);
+  ctx.fillStyle = k.fill; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = k.stroke; ctx.stroke();
+  ctx.lineWidth = 2;
+  if (k.name === 'Rocher') {
+    ctx.save(); ctx.translate(-o.R * 0.1, -o.R * 0.12); ctx.scale(0.6, 0.6);
+    tracePath(ctx, o.pts); ctx.fillStyle = 'rgba(255,255,255,.1)'; ctx.fill(); ctx.restore();
+  } else if (k.name === 'Statue') {                          // socle carré, buste vu de dessus
+    const h = o.pts[1][0];
+    ctx.strokeStyle = 'rgba(0,0,0,.22)'; ctx.strokeRect(-h * 0.8, -h * 0.8, h * 1.6, h * 1.6);
+    ctx.beginPath(); ctx.ellipse(0, 0, h * 0.62, h * 0.4, 0, 0, 6.2832);
+    ctx.fillStyle = '#c4c9cf'; ctx.fill(); ctx.strokeStyle = k.stroke; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, -h * 0.05, h * 0.27, 0, 6.2832);
+    ctx.fillStyle = '#dde1e6'; ctx.fill(); ctx.stroke();
+  } else if (k.name === 'Colonne') {
+    ctx.strokeStyle = 'rgba(0,0,0,.2)';
+    for (const f of [0.72, 0.44]) { ctx.beginPath(); ctx.arc(0, 0, o.R * f, 0, 6.2832); ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(-o.R * 0.2, -o.R * 0.2, o.R * 0.2, 0, 6.2832);
+    ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fill();
+  } else {                                                   // mur de briques
+    const hw = o.pts[1][0], hh = o.pts[2][1];
+    ctx.strokeStyle = 'rgba(0,0,0,.28)';
+    ctx.beginPath(); ctx.moveTo(-hw, 0); ctx.lineTo(hw, 0);
+    for (let x = -hw + 26, i = 0; x < hw - 6; x += 26, i++) {
+      ctx.moveTo(x, i % 2 ? 0 : -hh); ctx.lineTo(x, i % 2 ? hh : 0);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+// pierre (assimilée à un disque de rayon r) contre obstacle : la repousse et renvoie sa vitesse
+function bounceOnObstacle(s, o) {
+  const dx = s.x - o.x, dy = s.y - o.y, r = s.R * 0.8;
+  if (dx * dx + dy * dy > (o.R + r) * (o.R + r)) return;
+  const c = Math.cos(-o.a), sn = Math.sin(-o.a);
+  const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+  const pts = o.pts, n = pts.length;
+  let inside = false, best = Infinity, qx = 0, qy = 0;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const ax = pts[j][0], ay = pts[j][1], bx = pts[i][0], by = pts[i][1];
+    if ((ay > ly) !== (by > ly) && lx < (bx - ax) * (ly - ay) / (by - ay) + ax) inside = !inside;
+    const ex = bx - ax, ey = by - ay;
+    const t = clamp(((lx - ax) * ex + (ly - ay) * ey) / (ex * ex + ey * ey || 1), 0, 1);
+    const px = ax + ex * t, py = ay + ey * t, d2 = (px - lx) * (px - lx) + (py - ly) * (py - ly);
+    if (d2 < best) { best = d2; qx = px; qy = py; }
+  }
+  const d = Math.sqrt(best);
+  if (!inside && d >= r) return;
+  let nx, ny, pen;                                           // normale sortante, en repère local
+  if (inside) { nx = (qx - lx) / (d || 1); ny = (qy - ly) / (d || 1); pen = d + r; }
+  else { nx = (lx - qx) / (d || 1); ny = (ly - qy) / (d || 1); pen = r - d; }
+  if (!d) { nx = lx || 1; ny = ly; const l = Math.hypot(nx, ny); nx /= l; ny /= l; }
+  const wx = nx * c + ny * sn, wy = -nx * sn + ny * c;       // retour en repère monde
+  s.x += wx * pen; s.y += wy * pen;
+  const vn = s.vx * wx + s.vy * wy;
+  if (vn < 0) {
+    s.vx -= 2 * vn * wx; s.vy -= 2 * vn * wy;
+    if (!s.type.spin) s.a = Math.atan2(s.vy, s.vx);
+    else s.spin = clamp(-s.spin * 0.6 + (wx * s.vy - wy * s.vx) * 0.004, -6, 6);
+    if (shards.length < 250) burst(s.x - wx * r, s.y - wy * r, 3, '200,205,210', 60, 240, 2, 4, 0.2, 0.45);
+  }
+}
+
 function hits(s, bx, by, br) {
   const dx = bx - s.x, dy = by - s.y;
   const reach = s.R + br;
@@ -655,6 +754,7 @@ function setSeed(v) {
   seed = String(v).trim().slice(0, 16) || DEFAULT_SEED;
   seedIn.value = seed;
   try { localStorage.setItem(SEED_KEY, seed); } catch (e) {}
+  buildMap();
   const b = renderBoards();              // le classement est propre à chaque seed
   best = b.monthBest ? b.monthBest.s : 0;
   updateSub();
@@ -685,6 +785,25 @@ function update(dt) {
     spawnT -= dt;
     if (spawnT <= 0) {
       spawnT += Math.max(0.1, 0.42 / (1 + 0.03 * diff)) * spawn();
+    }
+  }
+
+  // ricochets sur les obstacles fixes
+  for (const o of obstacles) for (const s of stones) if (!s.ejected) bounceOnObstacle(s, o);
+
+  // la bille se brise sur un obstacle (le bouclier, lui, éclate à sa place une fois)
+  if (state === 'play' && safe <= 0) {
+    for (const o of obstacles) {
+      if (!hits(o, ball.x, ball.y, shieldOn ? SHIELD_HIT : HIT_R)) continue;
+      if (shieldOn) {
+        shieldOn = false;
+        burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
+        rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
+        safe = 0.6; shake = 0.2; shakePow = 30; flash = 0.12;
+        pickupT = pickupDelay();
+        tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
+      } else die();
+      break;
     }
   }
 
@@ -776,7 +895,8 @@ function update(dt) {
         let x, y, tries = 0;
         rng = seeded('p', pickIdx++);
         do { x = rand(110, W - 110); y = rand(110, W - 110); }
-        while (Math.hypot(x - ball.x, y - ball.y) < 260 && ++tries < 20);
+        while ((Math.hypot(x - ball.x, y - ball.y) < 260
+          || obstacles.some(o => Math.hypot(x - o.x, y - o.y) < o.R + 60)) && ++tries < 30);
         rng = Math.random;
         pickup = { x, y, t: 0 };
         tone(900, 1200, 0.1, 0.04, 'sine');
@@ -838,6 +958,8 @@ function draw() {
     ctx.closePath();
     ctx.fillStyle = '#7dffbe'; ctx.fill();
   }
+
+  for (const o of obstacles) drawObstacle(o);
 
   // pierres
   for (const s of stones) {
@@ -911,6 +1033,7 @@ function frame(now) {
 
 // ---------------------------------------------------------------- démarrage
 resize();
+buildMap();
 const init = renderBoards();
 best = init.monthBest ? init.monthBest.s : 0;
 updateSub();
@@ -924,7 +1047,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // petite fenêtre de test/débogage
 window.__game = { get state() { return state; }, get stones() { return stones; }, ball, get time() { return time; },
   get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
-  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, get shield() { return shieldOn; }, get pickup() { return pickup; },
+  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, get obstacles() { return obstacles; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
   set pickupT(v) { pickupT = v; }, get shards() { return shards.length; },
   set safe(v) { safe = v; } };
 })();
