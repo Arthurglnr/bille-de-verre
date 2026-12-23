@@ -431,6 +431,7 @@ const ball = { x: W / 2, y: W / 2, px: W / 2, py: W / 2, jump: true };
 let time = 0;                   // temps de survie
 let diff = 0, growth = 1;       // difficulté et vitesse à laquelle elle monte
 let cycleT = 0;                 // temps depuis le début du cycle de collection
+let collResetT = 0;
 let respite = 0, spawnT = 0, shake = 0, flash = 0, safe = 0, deadT = 0, waves = 0;
 let shakePow = 30;
 let collected = new Set();                 // types validés
@@ -471,7 +472,7 @@ function start(e) {
   state = 'play';
   stones = []; shards = []; rings = [];
   time = 0; diff = 0; growth = 1; cycleT = 0; respite = 0; waves = 0;
-  spawnT = 0.5; safe = 1; shake = 0; flash = 0;
+  spawnT = 0.5; safe = 1; shake = 0; flash = 0; collResetT = 0;
   stoneIdx = 0; pickIdx = 0;
   wall = null; wallPending = false; ball.jump = true;
   shieldOn = false; pickup = null; nextPickAt = pickupDelay(true);
@@ -535,7 +536,7 @@ function shockwave() {
   tone(90, 40, 0.6, 0.35, 'sine');
   tone(500, 1500, 0.35, 0.08, 'triangle');
   if (navigator.vibrate) { try { navigator.vibrate(60); } catch (e) {} }
-  setTimeout(resetCollection, 500);
+  collResetT = 0.5;       // les icônes s'éteignent une demi-seconde plus tard (temps de jeu, pas d'horloge)
   updateSub();
 }
 
@@ -859,6 +860,7 @@ function update(dt) {
     diff += growth * dt;
     if (safe > 0) safe -= dt;
     if (respite > 0) respite -= dt; else cycleT += dt;
+    if (collResetT > 0 && (collResetT -= dt) <= 0) resetCollection();
   } else if (state === 'dead') deadT += dt;
   if (shake > 0) shake -= dt;
   if (flash > 0) flash -= dt;
@@ -1063,7 +1065,7 @@ function draw() {
   // pierres
   for (const s of stones) {
     ctx.save();
-    ctx.translate(s.x, s.y); ctx.rotate(s.a);
+    ctx.translate(s.x + s.vx * acc, s.y + s.vy * acc); ctx.rotate(s.a + s.spin * acc);
     drawStoneShape(ctx, s.type, s.pts, s.R);
     ctx.restore();
   }
@@ -1121,11 +1123,15 @@ function draw() {
   }
 }
 
-let last = performance.now();
+// Le monde avance par pas fixes de 1/120 s, quelle que soit la cadence de l'écran :
+// avec la même seed, tout se produit exactement au même instant sur tous les appareils.
+// `acc` est le reste de temps pas encore simulé ; le dessin s'en sert pour rester fluide.
+const STEP = 1 / 120;
+let last = performance.now(), acc = 0;
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  acc += Math.min(0.05, (now - last) / 1000);
   last = now;
-  update(dt);
+  while (acc >= STEP) { update(STEP); acc -= STEP; }
   draw();
   requestAnimationFrame(frame);
 }
