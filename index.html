@@ -427,7 +427,7 @@ function renderBoards(lastT) {
 // ---------------------------------------------------------------- état du jeu
 let state = 'menu';             // menu | play | dead
 let stones = [], shards = [], rings = [];
-const ball = { x: W / 2, y: W / 2 };
+const ball = { x: W / 2, y: W / 2, px: W / 2, py: W / 2, jump: true };
 let time = 0;                   // temps de survie
 let diff = 0, growth = 1;       // difficulté et vitesse à laquelle elle monte
 let cycleT = 0;                 // temps depuis le début du cycle de collection
@@ -473,6 +473,7 @@ function start(e) {
   time = 0; diff = 0; growth = 1; cycleT = 0; respite = 0; waves = 0;
   spawnT = 0.5; safe = 1; shake = 0; flash = 0;
   stoneIdx = 0; pickIdx = 0;
+  wall = null; wallPending = false; ball.jump = true;
   shieldOn = false; pickup = null; pickupT = pickupDelay(true);
   resetCollection();
   ball.x = W / 2; ball.y = W / 2;
@@ -525,6 +526,7 @@ function shockwave() {
     s.spin = (s.spin || 2) * 4;
     s.ejected = true;
   }
+  breakWall(); wallPending = true;      // l'onde souffle le mur en place ; un nouveau viendra après le répit
   respite = RESPITE;
   cycleT = 0;
   diff *= 0.75;           // la difficulté redescend un peu…
@@ -691,6 +693,86 @@ function bounceOnObstacle(s, o) {
   }
 }
 
+// ---------------------------------------------------------------- mur qui traverse la zone
+// Après chaque onde de choc (à la fin du répit) : tracé annoncé 0,5 s, puis le mur se forme
+// en 0,5 s d'un bout à l'autre. Il reste jusqu'à l'onde suivante, qui le souffle.
+const WALL_WARN = 0.5, WALL_GROW = 0.5, WALL_HH = 13;
+const WALL_KIND = { name: 'Muraille' };
+let wall = null, wallPending = false;
+function makeWall() {
+  rng = seeded('w', waves);                 // direction et position propres à la seed et au numéro d'onde
+  const cx = W / 2 + rand(-230, 230), cy = W / 2 + rand(-230, 230);
+  let a = rand(0, Math.PI);
+  if (rng() < 0.5) a += Math.PI;            // le bout d'où part la formation
+  rng = Math.random;
+  const dx = Math.cos(a), dy = Math.sin(a), m = 30;
+  let t0 = -Infinity, t1 = Infinity;        // portion de la droite comprise dans la zone (un peu au-delà)
+  for (const [p, d] of [[cx, dx], [cy, dy]]) {
+    if (Math.abs(d) < 1e-6) continue;
+    const ta = (-m - p) / d, tb = (W + m - p) / d;
+    t0 = Math.max(t0, Math.min(ta, tb)); t1 = Math.min(t1, Math.max(ta, tb));
+  }
+  const L = (t1 - t0) / 2, mid = (t0 + t1) / 2;
+  wall = { kind: WALL_KIND, x: cx + dx * mid, y: cy + dy * mid, a, L, R: L + WALL_HH, t: 0, solid: false,
+    pts: box(0.01, WALL_HH) };
+  tone(880, 880, 0.09, 0.07, 'square'); setTimeout(() => tone(880, 880, 0.09, 0.07, 'square'), 180);
+}
+function updateWall(dt) {
+  if (!wall) return;
+  const was = wall.t;
+  wall.t += dt;
+  if (wall.t < WALL_WARN) return;
+  if (was < WALL_WARN) tone(70, 160, WALL_GROW, 0.25, 'sawtooth');
+  const p = Math.min(1, (wall.t - WALL_WARN) / WALL_GROW), end = -wall.L + 2 * wall.L * p;
+  wall.solid = true;
+  wall.pts = [[-wall.L, -WALL_HH], [end, -WALL_HH], [end, WALL_HH], [-wall.L, WALL_HH]];
+  if (p < 1) {                              // poussière au bout qui avance
+    const c = Math.cos(wall.a), sn = Math.sin(wall.a);
+    burst(wall.x + c * end, wall.y + sn * end, 2, '200,205,215', 60, 300, 2, 5, 0.2, 0.5);
+  } else if (was < WALL_WARN + WALL_GROW) { shake = 0.15; shakePow = 25; }
+}
+function breakWall() {
+  if (!wall) return;
+  if (wall.solid) {
+    const c = Math.cos(wall.a), sn = Math.sin(wall.a), end = wall.pts[1][0];
+    for (let u = -wall.L; u < end; u += 45) {
+      burst(wall.x + c * u, wall.y + sn * u, 4, '150,158,170', 150, 700, 4, 10, 0.5, 1.1);
+    }
+  }
+  wall = null;
+}
+function drawWall() {
+  if (!wall) return;
+  const L = wall.L;
+  ctx.save();
+  ctx.translate(wall.x, wall.y); ctx.rotate(wall.a);
+  if (wall.t < WALL_WARN + WALL_GROW) {     // annonce : le tracé complet, qui clignote
+    const k = 0.35 + 0.3 * Math.sin(wall.t * 40);
+    ctx.fillStyle = `rgba(255,96,96,${k * 0.45})`;
+    ctx.fillRect(-L, -WALL_HH, 2 * L, 2 * WALL_HH);
+    ctx.setLineDash([18, 12]); ctx.lineWidth = 3; ctx.strokeStyle = `rgba(255,120,120,${k + 0.3})`;
+    ctx.strokeRect(-L, -WALL_HH, 2 * L, 2 * WALL_HH);
+    ctx.setLineDash([]);
+  }
+  if (wall.solid) {
+    const end = wall.pts[1][0];
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(-L + 6, -WALL_HH + 8, end + L, 2 * WALL_HH);
+    ctx.fillStyle = '#8a929f'; ctx.fillRect(-L, -WALL_HH, end + L, 2 * WALL_HH);
+    ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fillRect(-L, -WALL_HH, end + L, 6);
+    ctx.lineWidth = 3; ctx.strokeStyle = '#4a515c'; ctx.strokeRect(-L, -WALL_HH, end + L, 2 * WALL_HH);
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.25)';
+    ctx.beginPath();
+    for (let u = -L + 36; u < end - 4; u += 36) { ctx.moveTo(u, -WALL_HH); ctx.lineTo(u, WALL_HH); }
+    ctx.stroke();
+    if (wall.t < WALL_WARN + WALL_GROW) {   // bout lumineux pendant la formation
+      const g = ctx.createRadialGradient(end, 0, 2, end, 0, 60);
+      g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(end, 0, 60, 0, 6.2832); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function hits(s, bx, by, br) {
   const dx = bx - s.x, dy = by - s.y;
   const reach = s.R + br;
@@ -732,6 +814,7 @@ window.addEventListener('pointerdown', (e) => {
   if (!document.body.classList.contains('touch')) { document.body.classList.add('touch'); resize(); }
   if (state === 'play' && padEl.contains(e.target)) {
     padId = e.pointerId; padEl.classList.add('used'); setFromPad(e);
+    ball.jump = true;          // reposer le doigt ailleurs téléporte la bille : pas un déplacement
   }
 });
 window.addEventListener('pointermove', (e) => {
@@ -791,21 +874,37 @@ function update(dt) {
   // ricochets sur les obstacles fixes
   for (const o of obstacles) for (const s of stones) if (!s.ejected) bounceOnObstacle(s, o);
 
-  // la bille se brise sur un obstacle (le bouclier, lui, éclate à sa place une fois)
+  // mur
+  if (state === 'play' && wallPending && respite <= 0) { wallPending = false; makeWall(); }
+  if (state === 'play') updateWall(dt);
+  if (wall && wall.solid) for (const s of stones) if (!s.ejected) bounceOnObstacle(s, wall);
+
+  // la bille se brise sur un obstacle ou sur le mur (le bouclier, lui, éclate à sa place une fois).
+  // On vérifie tout le trajet parcouru depuis l'image précédente : impossible de traverser en allant vite.
   if (state === 'play' && safe <= 0) {
-    for (const o of obstacles) {
-      if (!hits(o, ball.x, ball.y, shieldOn ? SHIELD_HIT : HIT_R)) continue;
-      if (shieldOn) {
-        shieldOn = false;
-        burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
-        rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
-        safe = 0.6; shake = 0.2; shakePow = 30; flash = 0.12;
-        pickupT = pickupDelay();
-        tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
-      } else die();
-      break;
+    const solids = wall && wall.solid ? obstacles.concat(wall) : obstacles;
+    const br = shieldOn ? SHIELD_HIT : HIT_R;
+    const mx = ball.x - ball.px, my = ball.y - ball.py;
+    const steps = ball.jump || !solids.length ? 1 : Math.min(60, Math.max(1, Math.ceil(Math.hypot(mx, my) / 8)));
+    sweep:
+    for (let k = 1; k <= steps; k++) {
+      const x = ball.px + mx * k / steps, y = ball.py + my * k / steps;
+      for (const o of solids) {
+        if (!hits(o, x, y, br)) continue;
+        ball.x = x; ball.y = y;
+        if (shieldOn) {
+          shieldOn = false;
+          burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
+          rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
+          safe = 0.6; shake = 0.2; shakePow = 30; flash = 0.12;
+          pickupT = pickupDelay();
+          tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
+        } else die();
+        break sweep;
+      }
     }
   }
+  ball.px = ball.x; ball.py = ball.y; ball.jump = false;
 
   // collisions entre pierres : rebond élastique, les grosses pèsent plus lourd
   if (STONE_COLLISIONS) {
@@ -896,7 +995,8 @@ function update(dt) {
         rng = seeded('p', pickIdx++);
         do { x = rand(110, W - 110); y = rand(110, W - 110); }
         while ((Math.hypot(x - ball.x, y - ball.y) < 260
-          || obstacles.some(o => Math.hypot(x - o.x, y - o.y) < o.R + 60)) && ++tries < 30);
+          || obstacles.some(o => Math.hypot(x - o.x, y - o.y) < o.R + 60)
+          || (wall && hits(wall, x, y, 55))) && ++tries < 30);
         rng = Math.random;
         pickup = { x, y, t: 0 };
         tone(900, 1200, 0.1, 0.04, 'sine');
@@ -960,6 +1060,7 @@ function draw() {
   }
 
   for (const o of obstacles) drawObstacle(o);
+  drawWall();
 
   // pierres
   for (const s of stones) {
@@ -1047,7 +1148,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // petite fenêtre de test/débogage
 window.__game = { get state() { return state; }, get stones() { return stones; }, ball, get time() { return time; },
   get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
-  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, get obstacles() { return obstacles; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
+  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, shockwave, get wall() { return wall; }, get obstacles() { return obstacles; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
   set pickupT(v) { pickupT = v; }, get shards() { return shards.length; },
   set safe(v) { safe = v; } };
 })();
