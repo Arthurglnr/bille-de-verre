@@ -435,7 +435,7 @@ let respite = 0, spawnT = 0, shake = 0, flash = 0, safe = 0, deadT = 0, waves = 
 let shakePow = 30;
 let collected = new Set();                 // types validés
 let counts = TYPES.map(() => 0);           // pierres passées par type
-let shieldOn = false, pickup = null, pickupT = 8;
+let shieldOn = false, pickup = null, nextPickAt = 8;
 function hexRgb(h) { return `${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)}`; }
 function burst(x, y, n, col, spMin, spMax, sizeMin, sizeMax, lifeMin, lifeMax) {
   for (let i = 0; i < n; i++) {
@@ -474,7 +474,7 @@ function start(e) {
   spawnT = 0.5; safe = 1; shake = 0; flash = 0;
   stoneIdx = 0; pickIdx = 0;
   wall = null; wallPending = false; ball.jump = true;
-  shieldOn = false; pickup = null; pickupT = pickupDelay(true);
+  shieldOn = false; pickup = null; nextPickAt = pickupDelay(true);
   resetCollection();
   ball.x = W / 2; ball.y = W / 2;
   if (e && e.pointerType === 'mouse') setFromMouse(e);
@@ -546,7 +546,7 @@ function updateSub() {
 // ---------------------------------------------------------------- pierres
 function pickupDelay(first) {
   rng = seeded('d', pickIdx);
-  const d = first ? rand(7, 11) : rand(10, 18);
+  const d = first ? rand(7, 11) : rand(13, 21);   // écart entre deux apparitions
   rng = Math.random;
   return d;
 }
@@ -897,7 +897,6 @@ function update(dt) {
           burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
           rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
           safe = 0.6; shake = 0.2; shakePow = 30; flash = 0.12;
-          pickupT = pickupDelay();
           tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
         } else die();
         break sweep;
@@ -973,7 +972,6 @@ function update(dt) {
         burst(ball.x, ball.y, 36, '143,220,255', 200, 800, 3, 9, 0.4, 0.9);
         rings.push({ x: ball.x, y: ball.y, t: 0, sp: 500, col: '143,220,255', w: 10 });
         safe = 0.35; shake = 0.2; shakePow = 30; flash = 0.12;
-        pickupT = pickupDelay();
         tone(1300, 300, 0.25, 0.12, 'triangle'); tone(180, 60, 0.3, 0.2, 'sine');
         if (navigator.vibrate) { try { navigator.vibrate(40); } catch (e) {} }
       } else die();
@@ -987,20 +985,20 @@ function update(dt) {
       if (Math.hypot(pickup.x - ball.x, pickup.y - ball.y) < BALL_R + 26) {
         pickup = null; shieldOn = true;
         tone(520, 1040, 0.18, 0.1, 'sine'); tone(780, 1560, 0.25, 0.06, 'triangle');
-      } else if (pickup.t > 3) { pickup = null; pickupT = pickupDelay(); }
-    } else if (!shieldOn && respite <= 0) {
-      pickupT -= dt;
-      if (pickupT <= 0) {
-        let x, y, tries = 0;
-        rng = seeded('p', pickIdx++);
-        do { x = rand(110, W - 110); y = rand(110, W - 110); }
-        while ((Math.hypot(x - ball.x, y - ball.y) < 260
-          || obstacles.some(o => Math.hypot(x - o.x, y - o.y) < o.R + 60)
-          || (wall && hits(wall, x, y, 55))) && ++tries < 30);
-        rng = Math.random;
-        pickup = { x, y, t: 0 };
-        tone(900, 1200, 0.1, 0.04, 'sine');
-      }
+      } else if (pickup.t > 3) pickup = null;
+    }
+    // Le n-ième bouclier apparaît toujours au même instant et au même endroit pour une seed donnée,
+    // quoi que fasse le joueur (seuls les obstacles fixes, eux aussi liés à la seed, sont évités).
+    if (time >= nextPickAt) {
+      let x, y, tries = 0;
+      rng = seeded('p', pickIdx);
+      do { x = rand(110, W - 110); y = rand(110, W - 110); }
+      while (obstacles.some(o => Math.hypot(x - o.x, y - o.y) < o.R + 60) && ++tries < 30);
+      rng = Math.random;
+      pickup = { x, y, t: 0 };
+      pickIdx++;
+      nextPickAt += pickupDelay();
+      tone(900, 1200, 0.1, 0.04, 'sine');
     }
   }
 
@@ -1149,7 +1147,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 window.__game = { get state() { return state; }, get stones() { return stones; }, ball, get time() { return time; },
   get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
   get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, shockwave, get wall() { return wall; }, get obstacles() { return obstacles; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
-  set pickupT(v) { pickupT = v; }, get shards() { return shards.length; },
+  set pickupT(v) { nextPickAt = time + v; }, get shards() { return shards.length; },
   set safe(v) { safe = v; } };
 })();
 </script>
