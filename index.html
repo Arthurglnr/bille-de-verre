@@ -121,6 +121,37 @@
     background: var(--glass); color: #06202d; font-weight: 700; font-size: 16px;
   }
 
+  /* ---- Replays ---- */
+  .rbtn {
+    padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .rbtn.main { background: var(--glass); color: #06202d; font-weight: 700; border-color: transparent; }
+  .rbtn[hidden] { display: none; }
+  #repPanel {
+    position: absolute; inset: 0; z-index: 2; border-radius: 14px; padding: 14px;
+    display: flex; flex-direction: column; gap: 10px;
+    background: rgba(13,17,23,.96);
+  }
+  #repPanel.hidden { display: none; }
+  #repHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 700; font-size: 16px; }
+  #repList {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0; padding: 0; list-style: none;
+    touch-action: pan-y; font-variant-numeric: tabular-nums; font-size: 14px;
+    border: 1px solid var(--line); border-radius: 10px;
+  }
+  #repList li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  #repList li:last-child { border-bottom: 0; }
+  #repList li:hover { background: var(--panel); }
+  #repList .rk { width: 26px; color: var(--muted); }
+  #repList .sc { font-weight: 600; flex: 1; }
+  #repList .dt { color: var(--muted); font-size: 12px; }
+  #repList .go { color: var(--glass); }
+  #repList li.empty { color: var(--muted); cursor: default; justify-content: center; }
+  #repBar { display: none; gap: 8px; justify-content: center; align-items: center; width: 100%; padding: 6px 0; }
+  body.replaying #repBar { display: flex; }
+  body.replaying #boards, body.replaying #pad { display: none !important; }
+
   /* ---- Pavé tactile (téléphone) : une miniature de la zone, le doigt y pilote la bille ---- */
   #bottom { width: 100%; max-width: 640px; flex: 0 0 auto; }
   #pad { display: none; }
@@ -185,16 +216,27 @@
       <div id="ovNote"></div>
       <div id="ovHint">Évite les pierres le plus longtemps possible. Complète la collection pour déclencher l'onde de choc.</div>
       <div id="ovBtn">Jouer</div>
+      <button id="ovRep" class="rbtn" type="button" hidden>Replays</button>
       <div id="seedRow">
         <label for="seedIn">Seed</label>
         <input id="seedIn" type="text" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button id="seedRnd" type="button">Aléatoire</button>
       </div>
     </div>
+    <div id="repPanel" class="hidden">
+      <div id="repHead"><span id="repTitle">Replays</span><button id="repClose" class="rbtn" type="button">Fermer</button></div>
+      <button id="repAll" class="rbtn main" type="button">Voir toutes les parties ensemble</button>
+      <ol id="repList"></ol>
+    </div>
   </div>
 </div>
 
 <div id="bottom">
+<div id="repBar">
+  <button id="repPause" class="rbtn" type="button">Pause</button>
+  <button id="repSpeed" class="rbtn" type="button">Vitesse ×1</button>
+  <button id="repQuit" class="rbtn" type="button">Quitter</button>
+</div>
 <div id="pad"><div id="padDot"></div><div id="padHint">Glisse ton doigt ici pour déplacer la bille</div></div>
 <div id="boards">
   <div class="board"><h2>Aujourd'hui</h2><ol id="dayList"></ol></div>
@@ -466,8 +508,12 @@ function resetCollection() {
   iconEls.forEach((el, i) => { el.classList.remove('on'); setProgress(i); });
 }
 
-function start(e) {
+function start(e, rp) {
   initAudio();
+  replay = rp || null;                       // rp : une partie enregistrée à relire
+  rec = replay ? null : { d: [], ev: [], sh: false };
+  stepN = 0;
+  repPanel.classList.add('hidden');
   if (document.activeElement === seedIn) { seedIn.blur(); setSeed(seedIn.value); }
   state = 'play';
   stones = []; shards = []; rings = [];
@@ -478,17 +524,17 @@ function start(e) {
   shieldOn = false; pickup = null; nextPickAt = pickupDelay(true);
   resetCollection();
   ball.x = W / 2; ball.y = W / 2;
-  if (e && e.pointerType === 'mouse') setFromMouse(e);
+  if (!replay && e && e.pointerType === 'mouse') setFromMouse(e);
   padId = null; padEl.classList.remove('used');
   overlay.classList.add('hidden');
-  document.body.classList.add('playing');
+  document.body.classList.add(replay ? 'replaying' : 'playing');
   updateSub();
 }
 
 function die() {
   state = 'dead'; deadT = 0; shake = 0.5; shakePow = 70; flash = 0.45;
   pickup = null;
-  document.body.classList.remove('playing');
+  document.body.classList.remove('playing', 'replaying');
   document.body.classList.remove('quake'); void document.body.offsetWidth; document.body.classList.add('quake');
   setTimeout(() => document.body.classList.remove('quake'), 520);
   const glass = '190,232,255';
@@ -501,8 +547,21 @@ function die() {
   if (navigator.vibrate) { try { navigator.vibrate(120); } catch (e) {} }
 
   const s = Math.floor(time * 10);
+  if (replay) {                              // fin d'une relecture : rien n'est enregistré
+    const ok = !replay.bad && stepN === replay.n;
+    ovTitle.textContent = 'Fin du replay';
+    ovScore.textContent = fmt(s) + ' s';
+    ovNote.textContent = ok ? '' : 'Replay non fidèle à la partie d\'origine';
+    ovHint.textContent = replay.ghosts ? `${replay.ghosts.length + 1} parties rejouées ensemble` : 'Partie du ' + fmtDate(replay.t);
+    ovBtn.textContent = 'Jouer';
+    updateSub();
+    setTimeout(() => { if (state === 'dead') overlay.classList.remove('hidden'); }, 650);
+    return;
+  }
   const before = renderBoards();
   const entry = saveScore(s);
+  // les entrées de la partie : la position de la bille à chaque pas de simulation
+  saveReplay({ t: entry.t, seed, v: SIM_V, s, n: stepN, d: Uint16Array.from(rec.d), ev: rec.ev });
   renderBoards(entry.t);
   let note = '';
   if (!before.monthBest || s > before.monthBest.s) note = 'Nouveau record du mois !';
@@ -541,6 +600,11 @@ function shockwave() {
 }
 
 function updateSub() {
+  if (replay && state === 'play') {
+    const g = replay.ghosts;
+    subEl.textContent = 'Replay · ' + (g ? `${g.filter(x => x.alive).length + 1}/${g.length + 1} billes` : fmtDate(replay.t)) + (repSpeed > 1 ? ` · ×${repSpeed}` : '');
+    return;
+  }
   subEl.textContent = `Record ${best ? fmt(best) + ' s' : '—'}` + (waves ? ` · Onde ×${waves}` : '');
 }
 
@@ -805,28 +869,29 @@ function setFromMouse(e) {
 const padEl = document.getElementById('pad'), padDot = document.getElementById('padDot');
 if (window.matchMedia && matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
 let padId = null;
+const live = () => state === 'play' && !replay;     // une relecture ignore la souris et le doigt
 function setFromPad(e) {
   const r = padEl.getBoundingClientRect();
   ball.x = clamp((e.clientX - r.left) / r.width * W, BALL_R, W - BALL_R);
   ball.y = clamp((e.clientY - r.top) / r.height * W, BALL_R, W - BALL_R);
 }
 window.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'mouse') { if (state === 'play') setFromMouse(e); return; }
+  if (e.pointerType === 'mouse') { if (live()) setFromMouse(e); return; }
   if (!document.body.classList.contains('touch')) { document.body.classList.add('touch'); resize(); }
-  if (state === 'play' && padEl.contains(e.target)) {
+  if (live() && padEl.contains(e.target)) {
     padId = e.pointerId; padEl.classList.add('used'); setFromPad(e);
     ball.jump = true;          // reposer le doigt ailleurs téléporte la bille : pas un déplacement
   }
 });
 window.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse') { if (state === 'play') setFromMouse(e); return; }
-  if (padId === e.pointerId && state === 'play') setFromPad(e);   // le doigt peut déborder du pavé
+  if (e.pointerType === 'mouse') { if (live()) setFromMouse(e); return; }
+  if (padId === e.pointerId && live()) setFromPad(e);   // le doigt peut déborder du pavé
 }, { passive: true });
 const endTouch = (e) => { if (padId === e.pointerId) padId = null; };
 window.addEventListener('pointerup', endTouch);
 window.addEventListener('pointercancel', endTouch);
 document.addEventListener('contextmenu', (e) => e.preventDefault());
-document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (!(e.target.closest && e.target.closest('#repList'))) e.preventDefault(); }, { passive: false });
 
 overlay.addEventListener('pointerdown', (e) => {
   if (state === 'menu' || (state === 'dead' && deadT > 0.65)) start(e);
@@ -842,6 +907,7 @@ function setSeed(v) {
   const b = renderBoards();              // le classement est propre à chaque seed
   best = b.monthBest ? b.monthBest.s : 0;
   updateSub();
+  refreshReplays();
 }
 seedRow.addEventListener('pointerdown', (e) => e.stopPropagation());   // ne lance pas la partie
 seedIn.addEventListener('change', () => setSeed(seedIn.value));
@@ -853,9 +919,168 @@ window.addEventListener('keydown', (e) => {
   if ((e.key === ' ' || e.key === 'Enter') && (state === 'menu' || (state === 'dead' && deadT > 0.65))) start();
 });
 
+// ---------------------------------------------------------------- replays
+// Chaque partie jouée est enregistrée : la position de la bille à chaque pas de simulation (1/120 s).
+// Le monde étant entièrement fixé par la seed, rejouer ces positions redonne exactement la même partie.
+const SIM_V = 1;                // à augmenter dès qu'une règle du jeu change : les anciens replays ne seraient plus fidèles
+const REPLAY_MAX = 300;         // parties gardées par seed (les plus anciennes sont effacées)
+const Q = 16;                   // la position est enregistrée au 1/16 d'unité, et c'est cette valeur que le jeu utilise
+let replay = null;              // partie en cours de relecture (null : partie jouée)
+let rec = null, stepN = 0;      // enregistrement en cours, numéro du pas
+let repSpeed = 1, repPaused = false;
+let replayList = [], memReplays = [];
+const repPanel = document.getElementById('repPanel'), repList = document.getElementById('repList');
+const ovRep = document.getElementById('ovRep'), repAll = document.getElementById('repAll');
+const fmtDate = (t) => { const d = new Date(t); return `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+
+function recStep() {
+  if (shieldOn !== rec.sh) { rec.sh = shieldOn; rec.ev.push([stepN, shieldOn ? 1 : 0]); }
+  const xi = Math.round(ball.x * Q) | (ball.jump ? 0x8000 : 0), yi = Math.round(ball.y * Q);
+  ball.x = (xi & 0x7fff) / Q; ball.y = yi / Q;
+  const d = rec.d, k = d.length;             // suites (x, y, nombre de pas sans bouger)
+  if (k && d[k - 3] === xi && d[k - 2] === yi && d[k - 1] < 65535) d[k - 1]++;
+  else d.push(xi, yi, 1);
+}
+function decode(r) {
+  const xs = new Uint16Array(r.n), ys = new Uint16Array(r.n);
+  let i = 0;
+  for (let k = 0; k < r.d.length; k += 3) {
+    for (let c = r.d[k + 2]; c > 0 && i < r.n; c--) { xs[i] = r.d[k]; ys[i++] = r.d[k + 1]; }
+  }
+  return { t: r.t, seed: r.seed, s: r.s, n: r.n, xs, ys, ev: r.ev || [], evI: 0, shield: false, alive: true };
+}
+function replayStep() {                      // la bille reprend la position enregistrée pour ce pas
+  const xi = replay.xs[stepN];
+  ball.x = (xi & 0x7fff) / Q; ball.y = replay.ys[stepN] / Q; ball.jump = !!(xi & 0x8000);
+}
+function ghostStep() {                       // les autres parties, rejouées en même temps
+  const i = stepN - 1;
+  let died = false;
+  for (const g of replay.ghosts) {
+    if (!g.alive) continue;
+    if (i >= g.n) {
+      g.alive = false; died = true;
+      if (shards.length < 400) burst(g.x, g.y, 12, '190,232,255', 100, 520, 3, 8, 0.4, 0.9);
+      rings.push({ x: g.x, y: g.y, t: 0, sp: 380, col: '190,232,255', w: 6 });
+      continue;
+    }
+    while (g.evI < g.ev.length && g.ev[g.evI][0] <= i) g.shield = !!g.ev[g.evI++][1];
+    g.x = (g.xs[i] & 0x7fff) / Q; g.y = g.ys[i] / Q;
+  }
+  if (died) updateSub();
+}
+
+// stockage : IndexedDB (place largement suffisante), mémoire vive en secours
+let dbP = null;
+function openDb() {
+  if (!dbP) dbP = new Promise((res) => {
+    try {
+      const rq = indexedDB.open('bille-de-verre', 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore('replays', { keyPath: 't' }).createIndex('seed', 'seed');
+      rq.onsuccess = () => res(rq.result);
+      rq.onerror = rq.onblocked = () => res(null);
+    } catch (e) { res(null); }
+  });
+  return dbP;
+}
+async function loadReplays(sd) {
+  const db = await openDb();
+  if (!db) return memReplays.filter(r => r.seed === sd);
+  return new Promise((res) => {
+    try {
+      const rq = db.transaction('replays').objectStore('replays').index('seed').getAll(sd);
+      rq.onsuccess = () => res(rq.result || []);
+      rq.onerror = () => res([]);
+    } catch (e) { res([]); }
+  });
+}
+async function saveReplay(r) {
+  const db = await openDb();
+  if (!db) memReplays.push(r);
+  else await new Promise((res) => {
+    try {
+      const tx = db.transaction('replays', 'readwrite');
+      tx.objectStore('replays').put(r);
+      tx.oncomplete = tx.onerror = tx.onabort = res;
+    } catch (e) { memReplays.push(r); res(); }
+  });
+  const all = (await loadReplays(r.seed)).sort((a, b) => a.t - b.t);
+  if (all.length > REPLAY_MAX) {
+    const old = all.slice(0, all.length - REPLAY_MAX);
+    if (!db) memReplays = memReplays.filter(x => !old.includes(x));
+    else await new Promise((res) => {
+      try {
+        const tx = db.transaction('replays', 'readwrite');
+        for (const o of old) tx.objectStore('replays').delete(o.t);
+        tx.oncomplete = tx.onerror = tx.onabort = res;
+      } catch (e) { res(); }
+    });
+  }
+  await refreshReplays();
+}
+async function refreshReplays() {
+  const sd = seed, all = await loadReplays(sd);
+  if (sd !== seed) return;
+  replayList = all.filter(r => r.v === SIM_V && r.n > 0).sort((a, b) => b.n - a.n);   // la plus longue d'abord
+  ovRep.hidden = !replayList.length;
+  ovRep.textContent = `Replays (${replayList.length})`;
+  if (!repPanel.classList.contains('hidden')) renderReplays();
+}
+function renderReplays() {
+  document.getElementById('repTitle').textContent = `Replays · seed ${seed}`;
+  repAll.hidden = replayList.length < 2;
+  repAll.textContent = `Voir les ${replayList.length} parties ensemble`;
+  repList.innerHTML = '';
+  replayList.forEach((r, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="rk">${i + 1}</span><span class="sc">${fmt(r.s)} s</span><span class="dt">${fmtDate(r.t)}</span><span class="go">▶</span>`;
+    li.addEventListener('click', () => startReplay(r));
+    repList.appendChild(li);
+  });
+  if (!replayList.length) repList.innerHTML = '<li class="empty">Aucune partie enregistrée pour cette seed</li>';
+}
+function startReplay(r, others) {
+  const rp = decode(r);
+  if (others && others.length) rp.ghosts = others.map(decode);
+  if (r.seed !== seed) setSeed(r.seed);
+  repPaused = false; setRepUi();
+  start(null, rp);
+}
+// toutes les parties de la seed en même temps : le monde affiché est celui de la plus longue,
+// les autres billes suivent exactement leur trajet enregistré et éclatent à l'instant où elles ont perdu
+function startAll() {
+  if (replayList.length) startReplay(replayList[0], replayList.slice(1));
+}
+function stopReplay() {
+  if (!replay || state !== 'play') return;
+  state = 'dead'; deadT = 1; replay = null; pickup = null;
+  document.body.classList.remove('replaying');
+  ovTitle.textContent = 'Bille de verre'; ovScore.textContent = ''; ovNote.textContent = '';
+  ovHint.textContent = ''; ovBtn.textContent = 'Jouer';
+  overlay.classList.remove('hidden');
+  updateSub();
+}
+function setRepUi() {
+  document.getElementById('repPause').textContent = repPaused ? 'Reprendre' : 'Pause';
+  document.getElementById('repSpeed').textContent = `Vitesse ×${repSpeed}`;
+}
+ovRep.addEventListener('pointerdown', (e) => e.stopPropagation());       // ne lance pas la partie
+ovRep.addEventListener('click', () => { repPanel.classList.remove('hidden'); renderReplays(); });
+document.getElementById('repClose').addEventListener('click', () => repPanel.classList.add('hidden'));
+repAll.addEventListener('click', startAll);
+document.getElementById('repPause').addEventListener('click', () => { repPaused = !repPaused; setRepUi(); });
+document.getElementById('repSpeed').addEventListener('click', () => { repSpeed = repSpeed >= 8 ? 1 : repSpeed * 2; setRepUi(); updateSub(); });
+document.getElementById('repQuit').addEventListener('click', stopReplay);
+
 // ---------------------------------------------------------------- boucle
 function update(dt) {
   if (state === 'play') {
+    if (replay) {
+      if (stepN >= replay.n) { replay.bad = true; die(); return; }   // ne devrait jamais arriver
+      replayStep();
+    } else recStep();
+    stepN++;
+    if (replay && replay.ghosts) ghostStep();
     time += dt;
     diff += growth * dt;
     if (safe > 0) safe -= dt;
@@ -1070,6 +1295,21 @@ function draw() {
     ctx.restore();
   }
 
+  // billes des autres parties (relecture de toutes les parties ensemble)
+  if (state === 'play' && replay && replay.ghosts) {
+    ctx.lineWidth = 2;
+    for (const g of replay.ghosts) {
+      if (!g.alive || g.x === undefined) continue;
+      ctx.beginPath(); ctx.arc(g.x, g.y, BALL_R, 0, 6.2832);
+      ctx.fillStyle = 'rgba(143,220,255,.14)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(210,242,255,.55)'; ctx.stroke();
+      if (g.shield) {
+        ctx.beginPath(); ctx.arc(g.x, g.y, SHIELD_R, 0, 6.2832);
+        ctx.strokeStyle = 'rgba(140,255,200,.5)'; ctx.stroke();
+      }
+    }
+  }
+
   // bille de verre
   if (state === 'play') {
     const blink = safe > 0 && Math.floor(safe * 10) % 2 === 0;
@@ -1129,7 +1369,7 @@ function draw() {
 const STEP = 1 / 120;
 let last = performance.now(), acc = 0;
 function frame(now) {
-  acc += Math.min(0.05, (now - last) / 1000);
+  if (!(replay && repPaused && state === 'play')) acc += Math.min(0.05, (now - last) / 1000) * (replay && state === 'play' ? repSpeed : 1);
   last = now;
   while (acc >= STEP) { update(STEP); acc -= STEP; }
   draw();
@@ -1142,6 +1382,7 @@ buildMap();
 const init = renderBoards();
 best = init.monthBest ? init.monthBest.s : 0;
 updateSub();
+refreshReplays();
 requestAnimationFrame(frame);
 
 // hors ligne : enregistre le jeu sur l'appareil (uniquement quand il est servi en http/https)
@@ -1154,7 +1395,8 @@ window.__game = { get state() { return state; }, get stones() { return stones; }
   get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
   get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, shockwave, get wall() { return wall; }, get obstacles() { return obstacles; }, get shield() { return shieldOn; }, get pickup() { return pickup; },
   set pickupT(v) { nextPickAt = time + v; }, get shards() { return shards.length; },
-  set safe(v) { safe = v; } };
+  set safe(v) { safe = v; }, get replays() { return replayList; }, get replay() { return replay; }, get step() { return stepN; },
+  startReplay, startAll, stopReplay, refreshReplays, saveReplay, get pickIdx() { return pickIdx; } };
 })();
 </script>
 </body>
