@@ -214,7 +214,8 @@ const HIT_R = 16;               // rayon de collision (un peu indulgent)
 const BASE_SPEED = 170;         // vitesse des pierres au départ (unités/s)
 const SHIELD_R = 32;             // rayon visible du bouclier
 const SHIELD_HIT = 29;          // la bille protégée a une hitbox un peu plus grande
-const NEED = 20;                // pierres d'un même type à laisser passer pour le valider
+const NEED = 20;
+const STONE_COLLISIONS = true;  // les pierres rebondissent entre elles (false = version sans collisions)                // pierres d'un même type à laisser passer pour le valider
 const RESPITE = 3;              // secondes de répit après l'onde
 const BOARD_SIZE = 5;
 const STORE_KEY = 'bille-de-verre:scores';
@@ -584,7 +585,7 @@ function spawn() {
     vx: dx / d * sp, vy: dy / d * sp,
     a: type.spin ? rand(0, 6.28) : Math.atan2(dy, dx),
     spin: type.spin ? rand(-type.spin, type.spin) : 0,
-    entered: false, ejected: false, life: 0,
+    entered: false, ejected: false, life: 0, sp0: sp,
   });
   const jitter = rand(0.7, 1.3);        // écart avant la pierre suivante
   rng = Math.random;
@@ -684,6 +685,44 @@ function update(dt) {
     spawnT -= dt;
     if (spawnT <= 0) {
       spawnT += Math.max(0.1, 0.42 / (1 + 0.03 * diff)) * spawn();
+    }
+  }
+
+  // collisions entre pierres : rebond élastique, les grosses pèsent plus lourd
+  if (STONE_COLLISIONS) {
+    for (let i = 0; i < stones.length; i++) {
+      const a = stones[i];
+      if (a.ejected) continue;
+      for (let j = i + 1; j < stones.length; j++) {
+        const b = stones[j];
+        if (b.ejected) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, rr = (a.R + b.R) * 0.85;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= rr * rr) continue;
+        const d = Math.sqrt(d2) || 1, nx = dx / d, ny = dy / d;
+        const ma = a.R * a.R, mb = b.R * b.R, mt = ma + mb;
+        const over = rr - d;                       // on les décolle l'une de l'autre
+        a.x -= nx * over * mb / mt; a.y -= ny * over * mb / mt;
+        b.x += nx * over * ma / mt; b.y += ny * over * ma / mt;
+        const vn = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+        if (vn <= 0) continue;                     // elles s'éloignent déjà
+        const imp = 2 * vn / mt;
+        a.vx -= imp * mb * nx; a.vy -= imp * mb * ny;
+        b.vx += imp * ma * nx; b.vy += imp * ma * ny;
+        for (const s of [a, b]) {
+          // une pierre ne doit jamais rester plantée au milieu de la zone
+          const sp = Math.hypot(s.vx, s.vy), min = s.sp0 * 0.6;
+          if (sp < min) {
+            if (sp > 1) { s.vx *= min / sp; s.vy *= min / sp; }
+            else { const sg = s === a ? -1 : 1; s.vx = sg * nx * min; s.vy = sg * ny * min; }
+          }
+          if (s.type.spin) s.spin = clamp(s.spin + (nx * s.vy - ny * s.vx) * 0.004 * (s === a ? 1 : -1), -6, 6);
+          else s.a = Math.atan2(s.vy, s.vx);       // le silex garde la pointe en avant
+        }
+        if (shards.length < 250) {
+          burst(a.x + nx * a.R * 0.85, a.y + ny * a.R * 0.85, 3, '200,205,210', 60, 240, 2, 4, 0.2, 0.45);
+        }
+      }
     }
   }
 
@@ -885,7 +924,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // petite fenêtre de test/débogage
 window.__game = { get state() { return state; }, get stones() { return stones; }, ball, get time() { return time; },
   get collected() { return collected; }, get waves() { return waves; }, get diff() { return diff; },
-  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, get shield() { return shieldOn; }, get pickup() { return pickup; },
+  get counts() { return counts; }, get seed() { return seed; }, setSeed, start, spawn, update, get shield() { return shieldOn; }, get pickup() { return pickup; },
   set pickupT(v) { pickupT = v; }, get shards() { return shards.length; },
   set safe(v) { safe = v; } };
 })();
